@@ -14,6 +14,7 @@ import math
 import os
 import re
 import sys
+import zipfile
 
 import numpy as np
 from matplotlib.path import Path
@@ -36,8 +37,17 @@ NOSE_MORE = 1.2                        # GLUE: прямая кромка у но
 SHELF = 1.0                            # GLUE: полочка под краем стекла дисплея — у носа и у виска
 NOSE_MAX = 15.0                        # кромка у носа отступает от края ободка спереди не больше чем на столько, мм
 EYE_R, PUPIL_BEHIND = 12.0, 3.0        # глазное яблоко для показа; зрачок за роговицей (как на странице)
-COLORS = {"Holder": ((0.85, 0.55, 0.2), 20), "Display": ((0.2, 0.25, 0.35), 0), "Glass": ((0.55, 0.9, 0.75), 50),
-          "Fresnel": ((0.65, 0.4, 0.85), 55), "Eye": ((0.95, 0.95, 0.95), 0), "Lens": ((0.75, 0.88, 1.0), 70), "Frame": ((0.07, 0.07, 0.08), 0)}
+TEMPLE_L, TEMPLE_W, TEMPLE_H, TEMPLE_GAP = 123.0, 4.0, 6.0, 1.0   # дужка: от шарнира до кончика (по фото), толщина, высота; зазор до головы
+ESP_GAP = 0.5                          # ESP32 под дужкой: зазор до дужки и оправы; до головы — TEMPLE_GAP
+PCB_GAP, PCB_ARM = 0.3, 5.0           # плата разъёмов дисплеев вокруг ESP32 (рисунок пользователя): зазор до платы ESP32, ширина «рук» над и под ней
+FPC_W, FPC_D, FPC_H = 7.5, 3.5, 1.2    # разъём шлейфа дисплея (язычок 4.5 мм) — заглушка, тип ещё не выбран
+BAT_L, BAT_H, BAT_T, BAT_GAP = 21.0, 18.0, 5.0, 0.5   # батарейка LiPo «как ESP32» (пользователь) — на плате снаружи, за ESP32; размер — мой выбор
+SW_L, SW_W, SW_T, SW_LEV = 8.6, 3.6, 3.5, 2.0          # выключатель-ползунок (3 вывода) — заглушка: корпус, рычажок за край платы
+ESP_BACK, ESP_OUT = 0.0, 8.0          # ESP32 от места вплотную к оправе — назад вдоль дужки и наружу, под дужку (как сдвинул пользователь; шлейф камеры ~5 см)
+CAM_PCB, CAM_PCB_T, CAM_FLEX_W, CAM_FLEX_T = 8.5, 1.0, 8.0, 0.15   # камера OV2640 на длинном шлейфе: плата под объективом, шлейф
+CAM_GAP = 0.5                          # объектив камеры (смотрит наружу) — до линзы очков
+COLORS = {"Temple": ((0.07, 0.07, 0.08), 0), "Holder": ((0.85, 0.55, 0.2), 20), "Display": ((0.2, 0.25, 0.35), 0), "Glass": ((0.55, 0.9, 0.75), 50),
+          "Fresnel": ((0.65, 0.4, 0.85), 55), "Eye": ((0.95, 0.95, 0.95), 0), "Lens": ((0.75, 0.88, 1.0), 70), "Frame": ((0.07, 0.07, 0.08), 0), "Esp": ((0.15, 0.35, 0.2), 0), "Pcb": ((0.1, 0.3, 0.6), 0), "Battery": ((0.78, 0.78, 0.8), 0), "Switch": ((0.2, 0.2, 0.22), 0), "Fpc": ((0.92, 0.88, 0.75), 0), "Camera": ((0.1, 0.25, 0.15), 0)}
 
 src = open(os.path.join(HERE, "optics", "geometry.js"), encoding="utf-8").read()
 GEO = json.loads(src[src.index("const GEO = ") + 12:src.rindex(";")])
@@ -145,15 +155,30 @@ def main():
     # дисплей: модель OLED_Display из прототипа; жёсткая часть — стекло экрана с корпусом (шлейф гнётся — не проверяем)
     gdoc = App.openDocument(S["DOC"])  # сначала очки: если 9XR_LIGHT.FCStd открыть первым, FreeCAD без окна зависает
     glasses = {n: gdoc.getObject(n).Shape.copy() for n in ("Frame", "Lens_R", "Lens_L")}
-    proto = App.openDocument(os.path.join(HERE, "9XR_LIGHT.FCStd"))
-    oled = proto.getObject("OLED_Display").Shape.copy()
-    App.closeDocument(proto.Name)
+
+    def proto_shape(name):
+        """Модель из 9XR_LIGHT.FCStd в своих осях — прямо из zip: открытие этого файла с окном иногда вешает FreeCAD (видимая ESP32)."""
+        tmp = os.path.join(HERE, "build", f"_{name}.brp")
+        with zipfile.ZipFile(os.path.join(HERE, "9XR_LIGHT.FCStd")) as z:
+            open(tmp, "wb").write(z.read(f"{name}.Shape.brp"))
+        sh = Part.read(tmp)
+        os.remove(tmp)
+        sh.Placement = App.Placement()
+        return sh
+    oled = proto_shape("OLED_Display")
+    esp = proto_shape("XIAO_ESP32S3_Sense_v001")   # ESP32 с камерой (v002 — без камеры)
+    # своя камера XIAO (объектив, её плата и шлейф) — всё, что выше платы расширения (+Y модели); остальное — сама ESP32
+    cam_sol = [so for so in esp.Solids if so.BoundBox.YMax > 8.0]
+    lens_holder = Part.makeCompound([so for so in cam_sol if so.BoundBox.YMin > 7.9])   # корпус объектива 8 × 8 с линзой
+    assert len(cam_sol) == 4 and len(lens_holder.Solids) == 2, "модель ESP32 v001 — не та, что ожидалась"
+    esp = Part.makeCompound([so for so in esp.Solids if so.BoundBox.YMax <= 8.0])
     App.closeDocument(gdoc.Name)
-    oled.Placement = App.Placement()
     screen = max(oled.Faces, key=lambda f: f.Area)
     sb, mb = screen.BoundBox, oled.BoundBox
     behind = 1 if screen.CenterOfMass.z < mb.Center.z else -1  # корпус дисплея — со стороны +Z модели или −Z
     rigid = np.array([[x, y, z] for x in (sb.XMin, sb.XMax) for y in (sb.YMin, sb.YMax) for z in (mb.ZMin, mb.ZMax)])
+    y_root = max(v.Point.y for v in oled.Vertexes if abs(v.Point.x - mb.Center.x) > mb.XLength / 2 - 0.3)   # шлейф дисплея — от конца жёсткой части
+    z_fl = float(np.mean([v.Point.z for v in oled.Vertexes if v.Point.y > mb.YMax - 0.3]))   # и до конца язычка
     grid = np.array([[x, y, z] for x in np.linspace(sb.XMin, sb.XMax, 5) for y in np.linspace(sb.YMin, sb.YMax, 7)
                      for z in (mb.ZMin, mb.ZMax)])
 
@@ -734,6 +759,54 @@ def main():
         parts[name].transformShape(MAT)
     if "Holder_R" in parts:
         holder = parts["Holder_R"].cut(front)   # спереди — точно по задней стороне оправы
+        if glue:
+            # камера OV2640 на длинном шлейфе — в сквозном гнезде у виска за концом линзы (лучи там не идут), объективом наружу:
+            # смотрит вперёд сквозь линзу очков (объектив — CAM_GAP до неё); вставляется сзади, плата и шлейф — со стороны глаза, шлейф к виску
+            Rm = np.c_[FR["eu"], FR["ey"], FR["ez"]]
+            a_ = unit(Rm @ np.array([0.0, *n]))   # к глазу; камера смотрит в −a_
+            w_ = np.cross(FR["eu"], a_)
+            lb = lens_holder.BoundBox
+            hw = max(lb.XLength, lb.ZLength) / 2 + POCKET   # полуширина гнезда (квадратное основание объектива 8 × 8)
+            lcx, lcz = (lb.XMin + lb.XMax) / 2, (lb.ZMin + lb.ZMax) / 2
+            y_sq = max(v.Point.y for v in lens_holder.Vertexes if abs(v.Point.x - lcx) > hw - POCKET - 0.05 and abs(v.Point.z - lcz) > hw - POCKET - 0.05)
+            r_rd = max(max(w.BoundBox.XLength, w.BoundBox.ZLength) / 2 for y in np.linspace(y_sq + 0.05, lb.YMax - 0.05, 8)
+                       for w in lens_holder.slice(V(0, 1, 0), float(y))) + POCKET   # круглая часть — по сечениям над основанием
+            span = lambda p, d: sorted(float((np.array(tuple(v.Point)) - p) @ d) for v in
+                                       holder.common(Part.LineSegment(V(*(p - d * 40)), V(*(p + d * 40))).toShape()).Vertexes)
+            pm = L2G(np.array([[u_lt, *((sec["F1"] + sec["F2"]) / 2)]]))[0]
+            u_edge = min(span(pm + w_ * s, FR["eu"])[-1] for s in (-hw, 0, hw))   # край держателя у виска (от u_lt)
+            u_c = u_lt + (POCKET + u_edge) / 2   # посередине между пазом линзы и краем у виска
+            p0 = pm + FR["eu"] * (u_c - u_lt)
+            ts = span(p0, a_)
+            cl = np.array([(lb.XMin + lb.XMax) / 2, lb.YMax, (lb.ZMin + lb.ZMax) / 2])   # торец объектива, в осях модели
+            Rc = np.c_[FR["eu"], -a_, -w_]   # объектив (+y модели) — наружу, к линзе очков
+            box_l = lambda x0_, x1_, y0_, y1_, w0_: Part.makeBox(x1_ - x0_, y1_ - y0_, w0_, V(cl[0] + x0_, cl[1] + y0_, cl[2] - w0_ / 2))
+            y_pcb = lb.YMin - lb.YMax - CAM_PCB_T   # низ платы от торца объектива
+            pcb = box_l(-CAM_PCB / 2, CAM_PCB / 2, y_pcb, y_pcb + CAM_PCB_T, CAM_PCB)
+            flex = box_l(CAM_PCB / 2, u_edge - (u_c - u_lt) + 1.0, y_pcb, y_pcb + CAM_FLEX_T, CAM_FLEX_W)
+            # гнездо: сзади — квадрат под основание до его верха (4 полочки в углах, в них оно упирается), дальше насквозь — только круглая часть;
+            # плата шире — где держатель толще, под неё ступенька
+            hole = Part.makeCylinder(r_rd, 60, V(cl[0], cl[1] - 30, cl[2]), V(0, 1, 0)).fuse([
+                box_l(-hw, hw, -30, y_sq - lb.YMax, 2 * hw),
+                box_l(-CAM_PCB / 2 - POCKET, CAM_PCB / 2 + POCKET, y_pcb - 30, y_pcb + CAM_PCB_T + POCKET, CAM_PCB + 2 * POCKET)])
+            cam = Part.makeCompound([lens_holder.copy(), pcb, flex])
+            tip = p0 + a_ * ts[0]   # сначала торец объектива — вровень с передом держателя, потом вперёд до CAM_GAP от линзы очков
+            for _ in range(2):
+                Tc = tip - Rc @ cl
+                Mc = App.Matrix(*(v for r in range(3) for v in (*Rc[r], Tc[r])), 0, 0, 0, 1)
+                d_ = cam.transformed(Mc).distToShape(glasses["Lens_R"])[0]
+                tip = tip - a_ * (d_ - CAM_GAP)
+            Tc = tip - Rc @ cl
+            Mc = App.Matrix(*(v for r in range(3) for v in (*Rc[r], Tc[r])), 0, 0, 0, 1)
+            cam, hole = cam.transformed(Mc), hole.transformed(Mc)
+            holder = holder.cut(hole)
+            parts["Camera_R"] = cam
+            back = float((tip - p0) @ a_) - y_pcb - ts[-1]
+            cam_exit = tip + Rc @ np.array([u_edge - (u_c - u_lt) + 1.0, y_pcb, 0])
+            print(f"  камера в сквозном гнезде у виска, объективом наружу: u {u_c - hw:.1f}…{u_c + hw:.1f} (паз линзы до u {u_lt + POCKET:.1f}, "
+                  f"край держателя u {u_lt + u_edge:.1f}, лучи до {edge['rays_u'][1]:.1f}); держатель там {ts[-1] - ts[0]:.1f} мм; "
+                  f"насквозь — круг ⌀ {2 * r_rd:.2f}, основание упирается в 4 полочки в {float((tip - p0) @ a_) + lb.YMax - y_sq - ts[0]:.1f} мм от переда держателя; "
+                  f"до линзы очков {CAM_GAP} мм; плата со стороны глаза над держателем на {back:.1f} мм; до роговицы {np.linalg.norm(cornea - (tip + a_ * -y_pcb)):.0f} мм")
         if beyond and not glue:
             # за силуэтом оправы держатель доходит до её передней поверхности — дисплеи и шлейфы закрыты и спереди (накладка);
             # у виска — до шарнира, от него с зазором
@@ -815,8 +888,276 @@ def main():
     else:
         print(f"  от роговицы до ближайшей детали {min(near):.1f} мм")
 
+    # дужки: от шарнира назад и вниз на PANTO (как в посадке fit_head.py — ложатся на верх уха), за ухом — по голове с зазором
+    tpaths = {}
+
+    def temple(side):
+        """Дужка (вид сбоку — прямая от шарнира под PANTO, как в посадке). Сверху: до уха прямая, разведена ровно настолько,
+        чтобы не задеть голову; над ухом — в складке у черепа (ухо мягкое, раковину не огибает); за ухом — по голове."""
+        x0_, x1_, z0_, z1_, yb = fit["hinge"]
+        a = math.radians(G["PANTO"])
+        d = np.array([0.0, math.cos(a), -math.sin(a)])
+        ear = max((to_glasses(np.array(e)) for e in json.load(open(os.path.join(HERE, "HEAD", "fit.json")))["ears_head"].values()),
+                  key=lambda e: side * e[0])
+        Q = np.vstack([dense, to_glasses(PF)])   # скан головы + дорисованный затылок
+        Q = Q[side * Q[:, 0] > 20]
+        h0 = np.array([side * (x0_ + x1_) / 2, yb, (z0_ + z1_) / 2])
+        t = np.arange(0, TEMPLE_L + 30, 1.0)
+        base = h0 + t[:, None] * d
+        y_ear = (ear[1] - h0[1]) / d[1]   # где над верхом уха (по длине дужки)
+
+        def side_of_head(p, lo, hi):
+            m = Q[(np.abs(Q[:, 1] - p[1]) < 1.5) & (Q[:, 2] > p[2] + lo) & (Q[:, 2] < p[2] + hi)]
+            return float((side * m[:, 0]).max()) if len(m) else np.nan
+        # где голова сбоку: до уха — на всю высоту дужки; от 10 мм до уха — только над дужкой (ниже — раковина уха)
+        skull = np.array([side_of_head(p, -TEMPLE_H / 2, TEMPLE_H / 2 + 3) if ti < y_ear - 10 else side_of_head(p, TEMPLE_H / 2, TEMPLE_H / 2 + 3)
+                          for ti, p in zip(t, base)])
+        need = skull + TEMPLE_GAP + TEMPLE_W / 2   # ось дужки не ближе к голове
+        front = (t > 0) & (t <= y_ear) & ~np.isnan(need)
+        k = max(0.0, float(((need[front] - abs(h0[0])) / t[front]).max()))   # разводка прямого участка
+        x = abs(h0[0]) + k * t
+        for i in np.nonzero(t > y_ear)[0]:   # за ухом — по голове: наружу сколько нужно, внутрь плавно
+            x[i] = max(need[i], x[i - 1] - 0.3) if not np.isnan(need[i]) else x[i - 1]
+        back_ = t > y_ear
+        for _ in range(3):   # без излома у уха; сглаживание не должно вдавить дужку в голову
+            xs = np.convolve(np.pad(x, 7, mode="edge"), np.ones(15) / 15, mode="valid")
+            x[back_] = np.fmax(xs[back_], need[back_])
+        P_ = base.copy()
+        P_[:, 0] = side * x
+        seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P_, axis=0), axis=1))]
+        n_ = int(np.searchsorted(seg, TEMPLE_L)) + 1
+        P_ = P_[:n_]
+        P_[-1] = P_[-2] + unit(P_[-1] - P_[-2]) * (TEMPLE_L - seg[n_ - 2])   # ровно TEMPLE_L по дуге
+        wires = []
+        for i in list(range(0, len(P_) - 1, 4)) + [len(P_) - 1]:
+            t_ = unit(P_[min(i + 1, len(P_) - 1)] - P_[max(i - 1, 0)])
+            up = unit(np.array([0, 0, 1.0]) - t_ * t_[2])
+            sd = np.cross(t_, up)
+            c_ = [P_[i] + sd * a_ * TEMPLE_W / 2 + up * b_ * TEMPLE_H / 2 for a_, b_ in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            wires.append(Part.makePolygon([V(*c) for c in c_ + c_[:1]]))
+        tpaths[side] = P_
+        ok = ~np.isnan(need[:n_])
+        gap_ = float((x[:n_][ok] - skull[:n_][ok]).min()) - TEMPLE_W / 2
+        z_ear = float(np.interp(y_ear, t, base[:, 2]))
+        print(f"  дужка {'справа' if side > 0 else 'слева'}: {TEMPLE_L:.0f} мм от шарнира; до уха прямая, разведена на {math.degrees(math.atan(k)):.1f}° "
+              f"(у уха x {side * np.interp(y_ear, t, x):+.0f}, шарнир {h0[0]:+.0f}); за ухом {t[n_ - 1] - y_ear:.0f} мм, кончик x {P_[-1][0]:+.0f}; "
+              f"до головы (без раковины уха) не ближе {gap_:.1f} мм; низ дужки над ухом на {z_ear - TEMPLE_H / 2 - ear[2]:+.1f} мм от верха уха")
+        return Part.makeLoft(wires, True, False)
+    temples = {"Temple_R": temple(1), "Temple_L": temple(-1)}
+
+    # ESP32 без своей камеры (камера — в держателе) — вдоль дужки под ней, у оправы: плата ESP32 к голове, плата расширения с разъёмом
+    # шлейфа камеры — наружу, разъём — к оправе (шлейф к держателю короче), USB-C — назад (доступен)
+    eb = esp.BoundBox
+    plug = np.array([-2.2, 5.9, -6.1])   # выход шлейфа из разъёма камеры (в осях модели: разъём у торца −X, шлейф выходит в +X)
+    # ESP32 развёрнута на 180° в плоскости своей платы (пользователь 14.12): USB-C — вперёд, не к ушам; разъём камеры — назад;
+    # основная плата — к голове (в плоскости платы разъёмов), плата расширения — наружу
+    esp_f = esp.copy()
+    esp_f.rotate(V(eb.Center.x, 0, eb.Center.z), V(0, 1, 0), 180)
+    plug = np.array([2 * eb.Center.x - plug[0], plug[1], 2 * eb.Center.z - plug[2]])   # шлейф теперь входит в разъём спереди (−X)
+
+    def place_esp(side):
+        Pt = tpaths[side]
+        ex = unit(Pt[20] - Pt[0])   # вдоль прямого участка дужки у шарнира
+        ey = side * unit(np.array([ex[1], -ex[0], 0.0]))   # наружу, по горизонтали
+        R_ = np.c_[ex, ey, np.cross(ex, ey)]
+        C = np.array([[x_, y_, z_] for x_ in (eb.XMin, eb.XMax) for y_ in (eb.YMin, eb.YMax) for z_ in (eb.ZMin, eb.ZMax)]) @ R_.T
+        top_at = lambda y: float(np.interp(y, Pt[:, 1], Pt[:, 2])) - TEMPLE_H / 2 / math.cos(math.radians(G["PANTO"]))   # низ дужки
+        fr = glasses["Frame"]
+        Qh = np.vstack([dense, to_glasses(PF)])
+        Qh = Qh[side * Qh[:, 0] > 20]
+        front_c = C[np.isclose(C @ ex, (C @ ex).min())]   # углы переднего торца
+        T = np.array([side * 62.0, 26.0 - front_c[:, 1].min(), 0.0])   # старт: передний торец сразу за оправой
+        x0_, x1_, z0_, z1_, yb = fit["hinge"]
+        for _ in range(8):   # к голове (с зазором), под дужку и шарнир, передним торцом к оправе и линзе — пока не сойдётся
+            rel = Qh - T
+            lx, lz, cx, cz = rel @ ex, rel @ R_[:, 2], C @ ex, C @ R_[:, 2]
+            m = (lx > cx.min() - 1) & (lx < cx.max() + 1) & (lz > cz.min() - 1) & (lz < cz.max() + 1)
+            T = T + ey * ((Qh[m] @ ey).max() + TEMPLE_GAP - (C @ ey).min() - T @ ey)
+            W = C + T
+            T[2] += min(min(top_at(w[1]), z0_ if w[1] < yb + ESP_GAP else np.inf) - ESP_GAP - w[2] for w in W)
+            W, Wf = C + T, front_c + T
+            bb = Part.makeBox(Wf[:, 0].max() - Wf[:, 0].min() + 2, 100, W[:, 2].max() - W[:, 2].min(), V(Wf[:, 0].min() - 1, -20, W[:, 2].min()))
+            ys = [o.common(bb).optimalBoundingBox().YMax for o in (fr, glasses["Lens_" + "RL"[side < 0]]) if o.common(bb).Volume > 0]
+            if ys:
+                T = T + ex * ((max(ys) + ESP_GAP - Wf[:, 1].min()) / ex[1])
+        def mk(T_):
+            s_ = esp_f.copy()
+            s_.transformShape(App.Matrix(*(v for r in range(3) for v in (*R_[r], T_[r])), 0, 0, 0, 1))
+            return s_
+        sh, back_ = mk(T), 0.0
+        cam_ = parts.get("Camera_" + "RL"[side < 0])
+        hit_ = lambda s_: any(not o.isNull() and s_.translated(V(*(-ex * ESP_GAP))).common(o).Volume > 0.01 for o in (fr, cam_ or Part.Shape()))
+        while hit_(sh) and back_ < 15:   # задевает хвостовик оправы или объектив камеры — назад
+            back_ += 0.5
+            sh = mk(T + ex * back_)
+        T = T + ex * (back_ + ESP_BACK) + ey * ESP_OUT
+        hm = lambda T_: (np.abs((Qh - T_) @ ex - (C @ ex).mean()) < np.ptp(C @ ex) / 2 + 1) & (np.abs((Qh - T_) @ R_[:, 2] - (C @ R_[:, 2]).mean()) < np.ptp(C @ R_[:, 2]) / 2 + 1)
+        head_gap = lambda T_: float((C @ ey).min() + T_ @ ey - (Qh[hm(T_)] @ ey).max())
+        T = T + ey * max(0.0, TEMPLE_GAP - head_gap(T))   # дальше назад голова шире — не ближе TEMPLE_GAP; под дужку — снова вплотную (ESP_GAP)
+        T[2] += min(min(top_at(w[1]), z0_ if w[1] < yb + ESP_GAP else np.inf) - ESP_GAP - w[2] for w in C + T)   # под дужку, перед шарниром — под него
+
+        # плата под разъёмы дисплеев (рисунки пользователя 14.12): в плоскости основной платы ESP32; ESP32 — в вырезе, открытом вперёд (к окуляру),
+        # с зазором PCB_GAP сверху, снизу и сзади; «руки» над и под ESP32 — до переднего края (прямой, ESP_GAP до оправы, держателя, дужки),
+        # на них спереди разъёмы шлейфов дисплеев (на внутренней стороне, к лицу). Сзади плата удлинена: на ней снаружи (под дужкой) батарейка
+        # BAT_* за ESP32, снизу на «руке» — выключатель SW_* рычажком за край. Строится справа, левая — зеркало (пользователь: «такая же»)
+        s_ = "RL"[side < 0]
+        L_ = lambda g: (np.asarray(g, float) - T) @ R_   # очки → оси ESP32
+        mbd = max(esp_f.Solids, key=lambda so: so.BoundBox.XLength * so.BoundBox.ZLength if so.BoundBox.YLength < 2 else 0).BoundBox   # основная плата ESP32
+        tails_g = [np.array([tuple(MAT.multVec(mats[i].multVec(V(mb.Center.x, y_, z_fl)))) for y_ in (y_root, mb.YMax)]) * [side, 1, 1] for i in range(2)]
+        y0, y1 = mbd.YMin, mbd.YMax
+        x_cb, zt, zb = eb.XMax + PCB_GAP, mbd.ZMin - PCB_GAP, mbd.ZMax + PCB_GAP   # вырез: сзади — за всей ESP32, сверху/снизу — по её плате
+        bx0 = eb.XMax + BAT_GAP   # батарейка — сразу за ESP32, верх — по верху ESP32 (под дужкой)
+        bz0 = eb.ZMin
+        x_back = bx0 + BAT_L + 1.0
+        # сзади верх платы — по верху батарейки и ESP32 (под дужкой: у уха дужка в ~1 мм от головы, рядом с ней платы не поставить)
+        zt_b, zb_b = bz0, max(zb + PCB_ARM, bz0 + BAT_H + 1.0)
+        z_top, z_bot = zt - PCB_ARM, zb_b
+        outer = lambda xc, xd: [(x_back, zt_b), (xc, z_top), (xd, z_bot), (x_back, zb_b)]
+        qh_ = L_(Qh)   # до головы — не ближе TEMPLE_GAP по всей плате (перед пока условный — у оправы голова далеко): весь набор наружу
+        ins_ = Path(outer(eb.XMin - 15, eb.XMin - 15)).contains_points(qh_[:, [0, 2]])
+        out_head = max(0.0, TEMPLE_GAP - float(y0 - qh_[ins_, 1].max())) if ins_.any() else 0.0
+        T = T + ey * out_head
+
+        def board(xc, xd, off=0.0, cut=False):
+            f = Part.Face(Part.makePolygon([V(x_, y0, z_) for x_, z_ in outer(xc, xd) + outer(xc, xd)[:1]]))
+            if off:
+                f = f.makeOffset2D(off)
+            if cut:   # вырез под ESP32, открыт вперёд
+                f = f.cut(Part.Face(Part.makePolygon([V(x_, y0, z_) for x_, z_ in ((x_cb - 200, zt), (x_cb, zt), (x_cb, zb), (x_cb - 200, zb), (x_cb - 200, zt))])))
+            b_ = f.translated(V(0, -off, 0)).extrude(V(0, y1 - y0 + 2 * off, 0))
+            b_.transformShape(M_)
+            return b_
+        hit = lambda xc, xd: obst.common(board(xc, xd, ESP_GAP)).Volume > 1e-3
+        M_ = App.Matrix(*(v for r in range(3) for v in (*R_[r], T[r])), 0, 0, 0, 1)
+        near = board(eb.XMin - 30, eb.XMin - 30, 3.0)
+        obst = Part.makeCompound([c_ for c_ in (o.common(near) for o in (fr, glasses["Lens_" + s_], temples["Temple_" + s_], parts["Holder_" + s_],
+                                                                          parts.get("Camera_" + s_, Part.Shape())) if not o.isNull()) if c_.Volume > 1e-6])
+        if hit(x_cb, x_cb):
+            raise SystemExit("задняя часть платы (за ESP32) уже задевает оправу, дужку или держатель")
+
+        def limit(top, other):   # насколько вперёд можно этот угол переднего края
+            lo_, hi_ = eb.XMin - 30.0, x_cb
+            for _ in range(9):
+                mid_ = (lo_ + hi_) / 2
+                lo_, hi_ = (mid_, hi_) if hit(*((mid_, other) if top else (other, mid_))) else (lo_, mid_)
+            return hi_
+        xc, xd = limit(True, x_cb), limit(False, x_cb)
+        while hit(xc, xd):   # прямой край целиком
+            xc, xd = xc + 0.25, xd + 0.25
+        tails = sorted((L_(t) for t in tails_g), key=lambda t: t[1][2])   # корень и конец шлейфа; сверху вниз по z осей ESP32
+        for top in (True, False):   # углы спереди — вверх/вниз к концам шлейфов и под разъём на «руке», пока не задевает
+            ze0 = z_top if top else z_bot
+            ze1 = min(z_top, tails[0][1][2] - FPC_W / 2 - 1.0, zt - FPC_W - 1.0) if top else max(z_bot, tails[1][1][2] + FPC_W / 2 + 1.0, zb + FPC_W + 1.0)
+            lo_, hi_ = 0.0, 1.0
+            for _ in range(7):
+                mid_ = (lo_ + hi_) / 2
+                if top:
+                    z_top = ze0 + (ze1 - ze0) * mid_
+                else:
+                    z_bot = ze0 + (ze1 - ze0) * mid_
+                lo_, hi_ = (lo_, mid_) if hit(xc, xd) else (mid_, hi_)
+            if top:
+                z_top = ze0 + (ze1 - ze0) * lo_
+            else:
+                z_bot = ze0 + (ze1 - ze0) * lo_
+        pcb = board(xc, xd, cut=True)
+        front_x = lambda z: xc + (xd - xc) * (z - z_top) / (z_bot - z_top)
+        conns, reach, rects, ends_g = [], [], [], []
+        for t, top in zip(tails, (True, False)):
+            lo_z, hi_z = (z_top + FPC_W / 2 + 0.5, zt - FPC_W / 2 - 0.5) if top else (zb + FPC_W / 2 + 0.5, z_bot - FPC_W / 2 - 0.5)   # на своей «руке»
+            zc_ = float(np.clip(t[1][2], lo_z, hi_z)) if lo_z <= hi_z else (lo_z + hi_z) / 2
+            on_board = lambda x0, z: Path(outer(xc, xd)).contains_points(
+                [(x_, z_) for x_ in (x0 - 0.25, x0 + FPC_D + 0.5) for z_ in (z - FPC_W / 2 - 0.5, z + FPC_W / 2 + 0.5)]).all() and (z + FPC_W / 2 < zt or z - FPC_W / 2 > zb)
+            for _ in range(40):   # у косых краёв — глубже на «руку», пока весь разъём на ней
+                x0_ = max(front_x(zc_ - FPC_W / 2), front_x(zc_ + FPC_W / 2)) + 0.5
+                if on_board(x0_, zc_):
+                    break
+                zc_ += 0.25 if top else -0.25
+            else:
+                print(f"  ! разъём шлейфа {'верхнего' if top else 'нижнего'} дисплея ({s_}) не помещается на «руке» платы")
+            c_ = Part.makeBox(FPC_D, FPC_H, FPC_W, V(x0_, y0 - FPC_H, zc_ - FPC_W / 2))   # на внутренней стороне платы (к лицу), устьем вперёд
+            c_.transformShape(M_)
+            conns.append(c_)
+            mouth = np.array([x0_, y0 - FPC_H / 2, zc_])
+            ends_g.append((R_ @ t[0] + T, R_ @ mouth + T))   # корень шлейфа и устье разъёма, в осях очков
+            rects.append([(x0_, zc_ - FPC_W / 2), (x0_ + FPC_D, zc_ - FPC_W / 2), (x0_ + FPC_D, zc_ + FPC_W / 2), (x0_, zc_ + FPC_W / 2)])
+            reach.append(f"{np.linalg.norm(t[1] - t[0]):.0f} мм, до разъёма по прямой {np.linalg.norm(mouth - t[0]):.0f}")
+        fpc = Part.makeCompound(conns)
+        bat = Part.makeBox(BAT_L, BAT_T, BAT_H, V(bx0, y1, bz0))   # снаружи платы, под дужкой
+        bat.transformShape(M_)
+        edge_z = lambda x: zb_b + (z_bot - zb_b) * (x - x_back) / (xd - x_back)   # нижний край платы (от заднего угла к переднему)
+        sx = x_cb - SW_L / 2 - 1.0   # выключатель — на нижней «руке» под задним концом ESP32, рычажок вниз за край
+        sz = min(edge_z(sx - SW_L / 2), edge_z(sx + SW_L / 2))
+        sw = Part.makeBox(SW_L, SW_T, SW_W, V(sx - SW_L / 2, y1, sz - SW_W)).fuse(Part.makeBox(1.5, 1.5, SW_LEV + 0.5, V(sx - 0.75, y1 + (SW_T - 1.5) / 2, sz - 0.5)))
+        sw.transformShape(M_)
+        if sz - SW_W < zb:
+            print(f"  ! выключатель ({s_}) не помещается на нижней «руке» под ESP32")
+
+        sh = mk(T)
+        hits = [f"{n_} {sh.common(o).Volume:.1f} мм³" for n_, o in (("оправа", fr), ("дужка", temples["Temple_" + s_]),
+                ("держатель", parts.get("Holder_" + s_, Part.Shape())), ("камера", parts.get("Camera_" + s_, Part.Shape())))
+                if not o.isNull() and sh.common(o).Volume > 0.01]
+        msg = ""
+        if "Camera_R" in parts:   # длина шлейфа: из держателя — к переднему торцу ESP32, по наружной стороне до разъёма и петлёй в него
+            ex_ = cam_exit * [side, 1, 1]
+            loc = lambda q: R_ @ q + T
+            f_, b_ = loc(np.array([eb.XMin - 1.0, eb.YMax + 0.5, plug[2]])), loc(np.array([plug[0] - 4, eb.YMax + 0.5, plug[2]]))
+            out_ = np.linalg.norm(f_ - ex_) + np.linalg.norm(b_ - f_) + 3 + np.linalg.norm(loc(plug) - b_)
+            msg = f"; шлейф камеры от края держателя до разъёма ≈ {out_:.0f} мм"
+        bb_ = sh.BoundBox
+        print(f"  ESP32 {'справа' if side > 0 else 'слева'} вдоль дужки: x {bb_.XMin:+.0f}…{bb_.XMax:+.0f}, y {bb_.YMin:.0f}…{bb_.YMax:.0f}, z {bb_.ZMin:+.0f}…{bb_.ZMax:+.0f}; "
+              f"от места у оправы назад на {ESP_BACK:.0f} мм и наружу на {ESP_OUT:.0f} мм (+{out_head:.1f} — плата до головы), под дужкой {ESP_GAP} мм, "
+              f"до головы {head_gap(T):.1f} мм" + msg + (f"; ЗАДЕВАЕТ: {', '.join(hits)}" if hits else "; ни во что не заходит"))
+        ql = L_(Qh)
+        inside = Path(outer(xc, xd)).contains_points(ql[:, [0, 2]])
+        pcb_head = float(y0 - ql[inside, 1].max()) if inside.any() else 99.0
+        both = pcb.fuse([fpc, bat, sw])
+        phits = [f"{n_} {both.common(o).Volume:.1f} мм³" for n_, o in (("оправа", fr), ("дужка", temples["Temple_" + s_]), ("держатель", parts["Holder_" + s_]),
+                 ("камера", parts.get("Camera_" + s_, Part.Shape())), ("ESP32", sh)) if not o.isNull() and both.common(o).Volume > 0.01]
+        cgap = min(float(y0 - FPC_H - ql[Path(r_).contains_points(ql[:, [0, 2]]), 1].max()) if Path(r_).contains_points(ql[:, [0, 2]]).any() else 99.0 for r_ in rects)
+        print(f"  плата {'справа' if side > 0 else 'слева'}: {x_back - min(xc, xd):.1f} × {z_bot - z_top:.1f} × {y1 - y0:.2f} мм, в плоскости платы ESP32, вырез под неё открыт вперёд, "
+              f"«руки» {PCB_ARM:g} мм, передний край — {ESP_GAP} мм до оправы/держателя/дужки; до головы {pcb_head:.1f} мм, разъёмы (к лицу) — {cgap:.1f} мм; "
+              f"шлейфы дисплеев: длина {', '.join(reach)}; батарейка {BAT_L:g} × {BAT_H:g} × {BAT_T:g} и выключатель — снаружи"
+              + (f"; ЗАДЕВАЕТ: {', '.join(phits)}" if phits else "; ни во что не заходит"))
+        ebox = Part.makeBox(eb.XLength, eb.YLength, eb.ZLength, V(eb.XMin, eb.YMin, eb.ZMin))
+        ebox.transformShape(M_)
+        return dict(sh=sh, pcb=pcb, fpc=fpc, bat=bat, sw=sw, ebox=ebox, R=R_, T=T, foot=[(eb.XMin, eb.ZMin), (eb.XMax, eb.ZMin), (eb.XMax, eb.ZMax), (eb.XMin, eb.ZMax)],
+                    poly=outer(xc, xd), rects=rects, y0=y0, ends=ends_g)
+    E = place_esp(1)
+    R_r, T_r, foot_r, poly_r, rects_r, y0_r, ends_r = E["R"], E["T"], E["foot"], E["poly"], E["rects"], E["y0"], E["ends"]
+    # слева — та же плата с ESP32 зеркально (пользователь 14.12: «такая же, внутри дужки»), так же относительно левой дужки: зеркало
+    # повёрнуто вокруг вертикали через шарнир на разницу разводки дужек. Голова слева на скане шире (внизу сзади, у челюсти и уха) —
+    # сдвиг наружу или наклон низом наружу упираются в оправу и дужку (проверено 15.12), поэтому только сообщаем, насколько плата в голове
+    ex_m, ex_l = unit(tpaths[1][20] - tpaths[1][0]) * [-1, 1, 1], unit(tpaths[-1][20] - tpaths[-1][0])
+    yaw = math.atan2(ex_l[1], ex_l[0]) - math.atan2(ex_m[1], ex_m[0])
+    piv = np.asarray(tpaths[-1][0], float)
+    Rz = np.array([[math.cos(yaw), -math.sin(yaw), 0], [math.sin(yaw), math.cos(yaw), 0], [0, 0, 1]])
+    R_l, T_l = Rz @ np.diag([-1.0, 1, 1]) @ R_r, piv + Rz @ (T_r * [-1, 1, 1] - piv)
+    Q_l = np.vstack([dense, to_glasses(PF)])
+    ql_ = (Q_l[Q_l[:, 0] < -20] - T_l) @ R_l
+    gap_l = []
+    for what, pts2, y_in in [("ESP32", foot_r, float(esp.BoundBox.YMin)), ("плата", poly_r, y0_r)] + [("разъём", r_, y0_r - FPC_H) for r_ in rects_r]:
+        inside = Path(pts2).contains_points(ql_[:, [0, 2]])
+        gap_l.append((what, float(y_in - ql_[inside, 1].max()) if inside.any() else 99.0))
+
+    def mirror(sh_):
+        m_ = sh_.mirror(V(), V(1, 0, 0))
+        m_.rotate(V(*piv), V(0, 0, 1), math.degrees(yaw))
+        return m_
+    electronics = {}
+    for k_, nm_ in (("sh", "Esp"), ("pcb", "Pcb"), ("fpc", "Fpc"), ("bat", "Battery"), ("sw", "Switch")):
+        electronics[nm_ + "_R"], electronics[nm_ + "_L"] = E[k_], mirror(E[k_])
+    reach_l = [f"{np.linalg.norm(piv + Rz @ (m_ * [-1, 1, 1] - piv) - r_ * [-1, 1, 1]):.0f}" for r_, m_ in ends_r]
+    worst = min(g_ for _, g_ in gap_l)
+    print(f"  слева — то же зеркально, повёрнуто вдоль левой дужки на {math.degrees(yaw):.1f}°: до головы {', '.join(f'{w} {g_:.1f}' for w, g_ in gap_l)} мм"
+          + (f" — ! ЗАХОДИТ В ГОЛОВУ (скан) на {-worst:.1f} мм" if worst < 0 else "") + f"; шлейфам дисплеев до разъёмов по прямой {', '.join(reach_l)} мм")
+    lhits = [f"{n_} в {g_} {electronics[n_].common(o).Volume:.1f} мм³" for n_ in ("Esp_L", "Pcb_L", "Fpc_L", "Battery_L", "Switch_L")
+             for g_, o in (("оправу", glasses["Frame"]), ("дужку", temples["Temple_L"]), ("держатель", parts["Holder_L"]), ("камеру", parts.get("Camera_L", Part.Shape())))
+             if not o.isNull() and electronics[n_].common(o).Volume > 0.01]
+    print("  слева: " + (", ".join(lhits) if lhits else "в оправу, дужку, держатель и камеру не заходит"))
+
     doc = App.newDocument("Module2")
-    groups = {g: doc.addObject("App::DocumentObjectGroup", g) for g in ("Head", "Glasses", "Module_R", "Module_L")}
+    groups = {g: doc.addObject("App::DocumentObjectGroup", g) for g in ("Head", "Glasses", "Module_R", "Module_L", "Electronics")}
 
     def add(name, shape, group):
         o = doc.addObject("Part::Feature", name)
@@ -827,8 +1168,10 @@ def main():
             o.ViewObject.ShapeColor, o.ViewObject.Transparency = color, transparency
         return o
 
-    for nm, sh in glasses.items():
+    for nm, sh in list(glasses.items()) + list(temples.items()):
         add(nm, sh, "Glasses")
+    for nm, sh in electronics.items():
+        add(nm, sh, "Electronics")
     for nm, sh in parts.items():
         o = add(nm, sh, "Module_" + nm[-1])
         if nm.startswith("Fresnel"):

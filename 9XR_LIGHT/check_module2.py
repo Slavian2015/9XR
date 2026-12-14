@@ -17,9 +17,9 @@ local = lambda p: np.array([(np.array(p) - FR["o"]) @ FR[k] for k in ("eu", "ey"
 P = json.load(open(os.path.join(HERE, "module2_fit.json")))
 CH = json.load(open(os.path.join(HERE, "build", "module2_check.json")))
 doc = App.openDocument(os.path.join(HERE, "Module2.FCStd"))
-sh = {n: doc.getObject(n).Shape for n in ("Holder_R", "Glass_1_R", "Glass_2_R", "Fresnel_R", "Display_1_R", "Display_2_R", "Frame", "Lens_R")}
+sh = {n: doc.getObject(n).Shape for n in ("Holder_R", "Glass_1_R", "Glass_2_R", "Fresnel_R", "Display_1_R", "Display_2_R", "Camera_R", "Frame", "Lens_R", "Temple_R")}
 face = doc.getObject("Face").Mesh
-parts = ("Glass_1_R", "Glass_2_R", "Fresnel_R", "Display_1_R", "Display_2_R")
+parts = ("Glass_1_R", "Glass_2_R", "Fresnel_R", "Display_1_R", "Display_2_R", "Camera_R")
 out, bad = [], []
 
 
@@ -41,7 +41,7 @@ report(not touch, "детали друг друга и держатель не �
 # 3. оправа и линза очков: держатель, стёкла, линза — нет; дисплеи — только гибкий шлейф (за жёсткой частью к виску)
 glass_hits = []
 for n in names:
-    for g in ("Frame", "Lens_R"):
+    for g in ("Frame", "Lens_R", "Temple_R"):
         c = sh[n].common(sh[g])
         if c.Volume <= 0.05:
             continue
@@ -52,7 +52,7 @@ for n in names:
             if umin > rigid_end - 0.5:
                 continue   # шлейф гибкий
         glass_hits.append(f"{n} в {g} {c.Volume:.1f} мм³")
-report(not glass_hits, "в оправу и линзу очков ничего не заходит (у дисплеев — только гибкие шлейфы)" + (": " + ", ".join(glass_hits) if glass_hits else ""))
+report(not glass_hits, "в оправу, линзу и дужку очков ничего не заходит (у дисплеев — только гибкие шлейфы)" + (": " + ", ".join(glass_hits) if glass_hits else ""))
 
 # 4. до лица — не ближе 1 мм (лучом вдоль Y от точек деталей до сетки лица)
 gaps = {}
@@ -69,7 +69,8 @@ report(min(gaps.values()) >= 1.0, "до лица не ближе 1 мм: " + ", 
 # 5. сборка: стёкла выходят вперёд (к линзе очков); дисплеи и линза снимаются назад по своей нормали
 ey = V(*FR["ey"])
 moves = {"Glass_1_R": -ey, "Glass_2_R": -ey, "Fresnel_R": V(*np.negative(CH["lens"]["axis"])),
-         "Display_1_R": V(*np.negative(CH["displays"][0]["n"])), "Display_2_R": V(*np.negative(CH["displays"][1]["n"]))}
+         "Display_1_R": V(*np.negative(CH["displays"][0]["n"])), "Display_2_R": V(*np.negative(CH["displays"][1]["n"])),
+         "Camera_R": V(*np.negative(CH["lens"]["axis"]))}   # камера — по оси, как линза
 stuck = []
 for n, d in moves.items():
     for t in (0.5, 1, 2, 3, 5, 8, 12):
@@ -77,7 +78,7 @@ for n, d in moves.items():
         if v > 0.05:
             stuck.append(f"{n} упирается через {t} мм ({v:.1f} мм³)")
             break
-report(not stuck, "сборка: стёкла вставляются спереди, дисплеи и линза ставятся сзади свободно" + (": " + "; ".join(stuck) if stuck else ""))
+report(not stuck, "сборка: стёкла вставляются спереди, дисплеи, линза и камера ставятся сзади свободно" + (": " + "; ".join(stuck) if stuck else ""))
 
 # 6. концы стёкол у носа — под линзой (со стороны глаза их не видно)
 lens_loc = sh["Fresnel_R"].copy()
@@ -101,10 +102,10 @@ for ray in CH["rays"]:
         if L_ < 0.3:
             continue
         seg = Part.LineSegment(V(*(a + d * 0.1 / L_)), V(*(b - d * 0.1 / L_))).toShape()
-        if sh["Holder_R"].common(seg).Length > 0.02:
+        if any(sh[n_].common(seg).Length > 0.02 for n_ in ("Holder_R", "Camera_R")):
             blocked.append(np.round(local((a + b) / 2), 1).tolist())
             break
-report(not blocked, f"лучи картинки держатель не задевают ({len(CH['rays'])} лучей)" + (f": задето {len(blocked)}, например у (u, y, z) {blocked[:3]}" if blocked else ""))
+report(not blocked, f"лучи картинки держатель и камеру не задевают ({len(CH['rays'])} лучей)" + (f": задето {len(blocked)}, например у (u, y, z) {blocked[:3]}" if blocked else ""))
 
 # 8. страница = CAD: углы стёкол, центр и высота линзы
 dev = []
