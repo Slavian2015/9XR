@@ -46,6 +46,9 @@ def section_copies(doc, shown):
 def main():
     doc = App.openDocument(os.path.join(HERE, DOC + ".FCStd"))
     shown = [o for o in doc.Objects if o.isDerivedFrom("Part::Feature") and o.Visibility]
+    for o in doc.Objects:
+        if o.isDerivedFrom("Mesh::Feature"):
+            o.ViewObject.Visibility = False  # голова (сетки из fit_head.py) закрыла бы виды; файл не сохраняется
     box = App.BoundBox()
     for o in shown:
         box.add(o.Shape.BoundBox)

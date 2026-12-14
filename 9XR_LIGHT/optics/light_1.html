@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>9XR LIGHT · 1 дисплей</title><link rel="stylesheet" href="light.css"></head>
+<body>
+<div class="left"><canvas id="section"></canvas><canvas id="front"></canvas></div>
+<div class="mid"><canvas id="field"></canvas><canvas id="top"></canvas><div id="numbers"></div></div><div id="tip"></div>
+<aside><div class="bar"><button id="reset">Сбросить</button><button id="copy">Копировать параметры</button></div><div id="controls"></div></aside>
+<script src="geometry.js"></script>
+<script src="light_engine.js"></script>
+<script src="light_ui.js"></script>
+<script>
+  // деталь: угол к оправе (+ к глазу, − к линзе по мере удаления от центра), длина в разрезе, ширина вдоль ободка
+  // + сдвиг только этой детали вдоль линзы очков: вверх и вбок (+ к виску)
+  const part = (id, name, len) => ({ name, params: [[id + '_A', 'угол°', -90, 90, 0.5], [id + '_L', 'длина', 0, len, 0.5],
+                                                    [id + '_W', 'ширина', 0, 2 * GEO.cad.RIM_W, 0.5],
+                                                    [id + '_Z', 'вверх', -GEO.cad.RIM_H, GEO.cad.RIM_H, 0.25],
+                                                    [id + '_U', 'вбок', -GEO.cad.RIM_W, GEO.cad.RIM_W, 0.5]] });
+  const centre = { name: 'Центр, мм', params: [['C_Y', 'глубина', -10, 20, 0.1], ['C_Z', 'высота', -GEO.cad.RIM_H, GEO.cad.RIM_H, 0.1],
+                                               ['C_U', 'вбок', -GEO.cad.RIM_W, GEO.cad.RIM_W, 0.5]] };
+  // посадка очков на голове (по скану): высота на носу (+ выше), подкладка на носоупоры; и прямой сдвиг глаза
+  const fam = GEO.family, eye = { name: 'Очки на лице и глаз, мм', params: [
+    ['FIT_H', 'на носу', Math.min(...fam.heights), Math.max(...fam.heights), 0.25], ['FIT_SHIM', 'подкладка', 0, Math.max(...fam.shims), 0.25],
+    ['EYE_BACK', 'глаз дальше', -10, 15, 0.25], ['EYE_UP', 'глаз выше', -15, 15, 0.25]] };
+  // общая линза у глаза: сила (по горизонтали), цилиндр — добавка по вертикали; центр — от роговицы вдоль взгляда, вверх, вбок;
+  // наклон вокруг горизонтали (+ — верх дальше от глаза); прямоугольник ширина × высота (линза, обрезанная по бокам)
+  const lensGroup = { name: 'Линза у глаза, мм', params: [['LENS_D', 'сила, дптр', -20, 30, 0.25], ['LENS_C', 'цилиндр, дптр', -6, 6, 0.25],
+    ['LENS_GAP', 'от роговицы', 3, 30, 0.1], ['LENS_Z', 'вверх', -15, 15, 0.1], ['LENS_U', 'вбок', -15, 15, 0.5], ['LENS_TILT', 'наклон°', -45, 45, 0.5],
+    ['LENS_W', 'ширина', 5, 80, 1], ['LENS_H', 'высота', 5, 80, 1]] };
+  const eyeDefaults = { LENS_GAP: 10, LENS_W: 30, LENS_H: 30, C_U: 0, FIT_H: 0, FIT_SHIM: 0, EYE_BACK: 0, EYE_UP: 0 };
+  // стартовые значения — как в модели (glasses.py): центр — гребень, где сходятся скаты; стёклышко вверх, дисплей вниз
+  const c = GEO.cad, r = Math.PI / 180, h = c.RIM_H / 2, tg = Math.tan(c.GLASS_ANGLE * r), td = Math.tan(c.DISPLAY_ANGLE * r);
+  const zr = (c.GLASS_D + tg * h - c.DISPLAY_D + td * c.DISPLAY_Z0) / (tg + td);
+  LIGHT_UI.start({
+    sides: [[1, ['G']], [-1, ['D']]],
+    groups: [eye, lensGroup, centre, part('G', 'Стекло (вверх), мм', 2 * c.RIM_H), part('D', 'Дисплей (вниз), мм', 2 * c.RIM_H)],
+    defaults: { ...eyeDefaults, C_Y: +(c.GLASS_D + tg * (h - zr)).toFixed(2), C_Z: +zr.toFixed(2),
+                G_A: -c.GLASS_ANGLE, G_L: +((h - zr) * Math.hypot(1, tg)).toFixed(1), G_W: +c.EYE_SIDE.toFixed(1),
+                D_A: -c.DISPLAY_ANGLE, D_L: GEO.screen[0], D_W: GEO.screen[1] },
+  });
+</script>
+</body>
+</html>

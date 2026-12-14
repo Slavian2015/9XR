@@ -89,7 +89,7 @@ def setup(fit):
     side = local(V(X_TEMPLE, back(X_TEMPLE, 0), 0))[0]
     fill = G["RIM_DEPTH"] - min(local(p)[1] for p in on_back) + 0.5
     G.update(SHAPE=[(u / w - 0.5, z / h) for u, z in loop], RIM_W=w, RIM_H=h, to_right=to_right,
-             EYE_SIDE=side, NOSE_CUT=(shift, z1, z2), FRONT_FILL=fill)
+             EYE_SIDE=side, NOSE_CUT=(shift, z1, z2), FRONT_FILL=fill, FRAME=m)  # FRAME — для fit_head.py
 
     # задняя сторона линзы в плоскости лучей (u = RIM_W / 2): по высоте проёма линзы там
     xc = (o + eu * (w / 2) + ey * G["RIM_DEPTH"]).x
