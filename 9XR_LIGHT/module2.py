@@ -30,6 +30,10 @@ GLASS_PLATE, FRESNEL_T = 1.0, 2.0      # толщина стёкол и линз
 WALL, SLOT, LEDGE = 1.5, 0.5, 1.0      # стенка держателя; стёкла и линза заходят в стенку на SLOT (снаружи остаётся ≥ 0.8 мм); полка линзы
 MIN_T = 2.0                            # держатель нигде не тоньше (у виска оправа уходит назад — там он обрезается ровно), мм
 CLEAR, FACE_CLEAR, POCKET = 0.3, 1.0, 0.2  # зазор до оправы и линзы очков; до лица; гнёзда больше деталей на столько
+NICHE = 1.5                            # GLUE: высота бортика ниши дисплея (сам дисплей 1.9 мм)
+GUIDE = 1.5                            # GLUE: полка под стекло у носа и у виска — ширина под стеклом и толщина (принтер тоньше не сделает)
+NOSE_MORE = 1.2                        # GLUE: прямая кромка у носа — ещё ближе к носу на столько (по просьбе; проверка — check_module2.py)
+SHELF = 1.0                            # GLUE: полочка под краем стекла дисплея — у носа и у виска
 NOSE_MAX = 15.0                        # кромка у носа отступает от края ободка спереди не больше чем на столько, мм
 EYE_R, PUPIL_BEHIND = 12.0, 3.0        # глазное яблоко для показа; зрачок за роговицей (как на странице)
 COLORS = {"Holder": ((0.85, 0.55, 0.2), 20), "Display": ((0.2, 0.25, 0.35), 0), "Glass": ((0.55, 0.9, 0.75), 50),
@@ -203,6 +207,7 @@ def main():
             out["d" + k] = np.array([math.sin(d), s * math.cos(d)])
             gap = (gaps or {}).get(k, P.get(f"D{k}_GAP", 0.3))
             out["S" + k] = out["E" + k] + (max(0.0, (sb.XLength - P[f"D{k}_L"]) / 2) + gap) * out["d" + k]
+            out["S" + k] = out["S" + k] + [P.get(f"D{k}_Y", 0), 0]   # дисплей сдвинут к глазу (_Y, как на странице)
             out["D" + k] = out["S" + k] + P[f"D{k}_L"] * out["d" + k]
         m = unit(out["E1"] - out["E2"])
         n = toward_eye(m)
@@ -272,6 +277,22 @@ def main():
                     key=lambda ab: ab[0] + ab[1] * 4.0)          # стёкла — около 4 мм за оправой
         return None if best_[0] > NOSE_MAX else best_
 
+    def nose_profile(hz, hy):
+        """Кромка у носа по высоте: на каждой высоте — отступ от края ободка, чтобы держатель не касался лица и носоупоров (+1.5 мм);
+        там, где им не мешает, — 0 (держатель до края ободка). Сглажено, без ступенек. Возвращает (z, отступ)."""
+        zz = np.arange(-45, 45.01, 0.5)
+        env = np.interp(zz, hz, hy)
+        need = np.zeros(len(zz))
+        for i, (z, ev) in enumerate(zip(zz, env)):
+            a_, b_ = EDGE[zi(z)]
+            if np.isnan(a_):
+                continue
+            pts = np.array([[u, y, z] for u in np.arange(a_, b_ + 0.01, 1.0) for y in np.linspace(lid + 1, ev, 5)])
+            rel = pts[~ok_holder(pts), 0] - a_
+            rel = rel[rel <= NOSE_MAX]   # дальше от носа — не носоупор и не нос
+            need[i] = float(rel.max()) + 1.5 if len(rel) else 0.0
+        return zz, need
+
     def span(yz, s, u_side):
         """Где внутри стенок держателя все точки разреза yz: кромка у носа на их глубине — по скосу s, у виска — u_side."""
         e = EDGE[zi(yz[:, 1])]
@@ -282,6 +303,14 @@ def main():
     # если не влезает никак — очки отодвигаются от носа подкладкой на носоупоры (по 0.5 мм)
     free = P.get("FREE")   # без оправы и держателя: детали как заданы (самая большая картинка) — посмотреть, где не влезает
     beyond = P.get("BEYOND")   # можно за край оправы: детали как заданы, держатель — по контуру ободка, раздутому под детали
+    glue = P.get("GLUE")   # держатель-рамка: дисплеи и линза клеятся снаружи (со стороны глаза), стёкла «V» — спереди на уступы
+    assert not glue or (beyond and P.get("EDGE")), "GLUE — только вместе с BEYOND и EDGE"
+    edge, edge_nose = None, {}   # EDGE: стёкла и линза — формы из расчёта страницы (края по проёму линзы очков, линза из диска) — CAD как страница
+    if P.get("EDGE"):
+        edge = json.load(open(os.path.join(HERE, "build", "module2_edges.json")))
+        same = all(abs(P.get(k, 0) - v) < 1e-6 if isinstance(v, (int, float)) else P.get(k) == v for k, v in edge["params"].items())
+        assert same and set(edge["params"]) >= set(P), \
+            "build/module2_edges.json — от другого module2.json: node optics/export_edges.js module2.json build/module2_edges.json"
     for shim in ([] if free or beyond else np.arange(P.get("FIT_SHIM", 0), 3.01, 0.5)):
         P["FIT_SHIM"] = round(float(shim), 2)
         to_glasses, Fw, dense, face, cornea = place(P)
@@ -344,6 +373,10 @@ def main():
         sp_ = {f"G{k}": (u0 + P.get(f"G{k}_U", 0) - P[f"G{k}_W"] / 2 + SLOT, u0 + P.get(f"G{k}_U", 0) + P[f"G{k}_W"] / 2 - SLOT) for k in "12"}
         mid_ = sum(sp_[f"G{k}"][0] + sp_[f"G{k}"][1] for k in "12") / 4 + P.get("LENS_U", 0)
         sp_["F"] = (mid_ - P["LENS_W"] / 2 + SLOT, mid_ + P["LENS_W"] / 2 - SLOT)
+        if edge:   # пролёты по u — от крайних точек форм (стёкла с косыми краями, линза из диска)
+            for k, pl in zip("12", edge["plates"]):
+                sp_["G" + k] = (min(pl["lo"]) + SLOT, max(pl["hi"]) - SLOT)
+            sp_["F"] = (min(q[0] for q in edge["lens"]) + SLOT, max(q[0] for q in edge["lens"]) - SLOT)
         placed_ = [(u0 + P.get(f"D{k}_U", 0), None) for k in "12"]
         best = dict(area=0, dY=0.0, L1=P["G1_L"], L2=P["G2_L"], sec=sec, spans=sp_, placed=placed_, s=(0.0, 0.0), u_side=G["RIM_W"])
     assert best, "не влезает ни при каком отступе до 8 мм, укорачивании стёкол и подкладке до 3 мм; причины: " + \
@@ -355,6 +388,18 @@ def main():
     def slab(p0, p1, normal, thick, ua, ub):
         pts = [V(ua, *p0), V(ub, *p0), V(ub, *p1), V(ua, *p1)]
         return Part.Face(Part.makePolygon(pts + pts[:1])).extrude(V(0, *(normal * thick)))
+
+    def trapezoid(p0, p1, normal, thick, lo, hi):
+        """Плоская деталь от p0 до p1 (разрез y, z) с косыми краями: по u от lo[0] до hi[0] у p0, от lo[1] до hi[1] у p1."""
+        pts = [V(lo[0], *p0), V(hi[0], *p0), V(hi[1], *p1), V(lo[1], *p1)]
+        return Part.Face(Part.makePolygon(pts + pts[:1])).extrude(V(0, *(normal * thick)))
+
+    def lens_face(sec, off=0.0):
+        """Контур линзы из расчёта (EDGE) в её средней плоскости (через F1–F2), отступ внутрь off."""
+        n3, o = np.array([0, *sec["n"]]), np.array([0, *sec["F1"]])
+        pts = [np.array(q) - n3 * np.dot(np.array(q) - o, n3) for q in edge["lens"]]
+        f = Part.Face(Part.makePolygon([V(*q) for q in pts + pts[:1]]))
+        return f.makeOffset2D(-off) if off else f
 
     def hull2d(pts):
         pts = sorted(map(tuple, np.round(pts, 6)))
@@ -378,7 +423,7 @@ def main():
         return Part.Face(Part.makePolygon(pts + pts[:1])).extrude(V(ub - ua, 0, 0))
 
     # детали без касаний друг с другом: дисплей отодвигается от конца стекла (зазор _GAP), линза укорачивается с краёв
-    gaps, shrink = {k: P.get(f"D{k}_GAP", 0.3) for k in "12"}, [1.0, 1.0]
+    gaps, shrink = {k: P.get(f"D{k}_GAP", 0.3) for k in "12"}, ([-6.0, -6.0] if glue else [1.0, 1.0])   # GLUE: линза за концы стёкол — до дисплеев
     for _ in range(40):
         sec = section(b["dY"], b["L1"], b["L2"], gaps, shrink)
         m_, n = sec["m"], sec["n"]
@@ -386,12 +431,29 @@ def main():
         parts = {}
         for i, k in enumerate("12"):
             lo, hi = sp["G" + k]
-            parts[f"Glass_{k}_R"] = slab(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE, lo - SLOT, hi + SLOT)
+            parts[f"Glass_{k}_R"] = (trapezoid(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE, edge["plates"][i]["lo"], edge["plates"][i]["hi"])
+                                     if edge else slab(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE, lo - SLOT, hi + SLOT))
             d = oled.copy()
             d.transformShape(mats[i])
             parts[f"Display_{k}_R"] = d
         loF, hiF = sp["F"]
         parts["Fresnel_R"] = slab(sec["F1"] - n * FRESNEL_T / 2, sec["F2"] - n * FRESNEL_T / 2, n, FRESNEL_T, loF - SLOT, hiF + SLOT)
+        if glue:   # диск Френеля (круг вокруг оптического центра) в полосе F1–F2; концы стёкол «V» сошлифованы по передней плоскости линзы
+            n3 = np.array([0, *n])
+            disc = Part.makeCylinder(P["LENS_DISC"] / 2, FRESNEL_T + 2, V(*(np.array(edge["lens_center"]) - n3 * (FRESNEL_T / 2 + 1))), V(*n3))
+            u_lt = max(max(p_["hi"]) for p_ in edge["plates"]) + LEDGE   # у виска — до стенки за стёклами + полоса под клей
+            parts["Fresnel_R"] = (disc.common(slab(sec["F1"] - n * FRESNEL_T / 2, sec["F2"] - n * FRESNEL_T / 2, n, FRESNEL_T, loF - 10, hiF + 10))
+                                  .cut(Part.makeBox(60, 200, 120, V(u_lt, -100, -60))))
+            aft = slab(sec["F1"] - n * (FRESNEL_T / 2 + 0.05) + m_ * 40, sec["F2"] - n * (FRESNEL_T / 2 + 0.05) - m_ * 40, n, 40, -30, 120)   # 0.05 — не касаться
+            w_ = unit(sec["g1"] + sec["g2"])
+            p_ = np.array([-w_[1], w_[0]]) * (1 if np.dot([-w_[1], w_[0]], sec["g2"]) > 0 else -1)   # в сторону стекла 2
+            miter = {"1": slab(sec["A"] - w_ * 40, sec["A"] + w_ * 40, p_ + 0.0, 40, -30, 120),
+                     "2": slab(sec["A"] - w_ * 40, sec["A"] + w_ * 40, -p_, 40, -30, 120)}
+            for k in "12":
+                parts[f"Glass_{k}_R"] = parts[f"Glass_{k}_R"].cut(aft).cut(miter[k])
+        elif edge:   # из диска по контуру расчёта; укорачивается с концов устья так же (shrink), если касается стёкол или дисплеев
+            parts["Fresnel_R"] = (lens_face(sec).translate(V(0, *(-n * FRESNEL_T / 2))).extrude(V(0, *(n * FRESNEL_T)))
+                                  .common(slab(sec["F1"] - n * FRESNEL_T, sec["F2"] - n * FRESNEL_T, n, 2 * FRESNEL_T, loF - 10, hiF + 10)))
         moved = False
         for i, k in enumerate("12"):
             if parts[f"Display_{k}_R"].common(parts[f"Glass_{k}_R"]).Volume > 1e-3:
@@ -444,21 +506,40 @@ def main():
         if beyond:   # контур — ободок и детали с запасом под стенку: выпуклая оболочка (гладко, без «коробки» под дисплеи)
             ring = WALL + POCKET + 0.5
             ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
-            own = [np.array([tuple(v.Point) for v in parts[f"Display_{k}_R"].Vertexes])[:, [0, 2]] for k in "12"]   # дисплей целиком, со шлейфом
-            for k in "12":
+            own = ([apply(mm, rigid)[:, [0, 2]] for mm in mats] if glue else   # GLUE: шлейф открыт — контур только под стекло дисплея
+                   [np.array([tuple(v.Point) for v in parts[f"Display_{k}_R"].Vertexes])[:, [0, 2]] for k in "12"])   # дисплей целиком, со шлейфом
+            for i, k in enumerate("12"):
                 lo, hi = sp["G" + k]
-                own.append(np.array([[u, z] for u in (lo - SLOT, hi + SLOT) for z in (sec["A"][1], sec["E" + k][1])]))
-            own.append(np.array([[u, z] for u in (loF - SLOT, hiF + SLOT) for z in (sec["F1"][1], sec["F2"][1])]))
+                own.append(np.array([[pl["lo"][0], sec["A"][1]], [pl["hi"][0], sec["A"][1]], [pl["hi"][1], sec["E" + k][1]], [pl["lo"][1], sec["E" + k][1]]])
+                           if edge and (pl := edge["plates"][i]) else np.array([[u, z] for u in (lo - SLOT, hi + SLOT) for z in (sec["A"][1], sec["E" + k][1])]))
+            own.append(np.array([[q[0], q[2]] for q in edge["lens"]]) if edge else np.array([[u, z] for u in (loF - SLOT, hiF + SLOT) for z in (sec["F1"][1], sec["F2"][1])]))
             own = (np.vstack(own)[:, None, :] + ring * np.stack([np.cos(ang), np.sin(ang)], 1)[None]).reshape(-1, 2)
             hp = hull2d(np.vstack([cpts, own]))
             cpts = np.array(hp)
             EDGE[:] = np.array([edge_at(z) for z in zg])
             in_contour[:] = (ug[:, None] >= EDGE[zi(zg2), 0][None, :]) & (ug[:, None] <= EDGE[zi(zg2), 1][None, :])
             s = nose_shift(hz, hy) or (NOSE_MAX, 0.0)
+            if glue:   # кромка у носа — одна прямая (вид спереди): ближайшая к носу, при которой держатель не касается носоупоров и лица
+                nz_, nprof = nose_profile(hz, hy)
+                need_z, req = nz_[nprof > 0.05], (EDGE[zi(nz_), 0] + nprof)[nprof > 0.05]
+                zr = np.arange(cpts[:, 1].min(), cpts[:, 1].max(), 0.5)
+                zr = zr[~np.isnan(EDGE[zi(zr), 0])]   # где у контура есть край (иначе сумма — NaN и выбор ломается)
+                best_l = None
+                for bl in np.arange(-1.5, 1.501, 0.01):   # u = al + bl·z не ближе к носу ни одной нужной точки; меньше всего срезать
+                    al = float((req - bl * need_z).max()) if len(req) else -50.0
+                    cost = float(np.maximum(0, al + bl * zr - EDGE[zi(zr), 0]).sum())
+                    if best_l is None or cost < best_l[0]:
+                        best_l = (cost, al, bl)
+                _, al, bl = best_l
+                al -= NOSE_MORE
+                s = (0.0, 0.0)
+                print(f"  кромка у носа — прямая u = {al:.1f} {bl:+.2f}·z (носоупоры и лицо — на z {need_z.min():.0f}…{need_z.max():.0f})")
+            s_at = (lambda z: al + bl * z - float(EDGE[zi(z), 0])) if glue else (lambda z: s[0])
             u_side = max(side_limit(hz, hy), max(v[1] for v in sp.values()) + SLOT + WALL,   # держатель — не короче деталей
+                         max(float(apply(mm, rigid)[:, 0].max()) for mm in mats) + POCKET + WALL if glue else
                          max(parts[f"Display_{k}_R"].BoundBox.XMax for k in "12") + POCKET + WALL)
             uf = np.arange(u0 - 40, u0 + 40.01, 0.25)
-            for k in "12":   # стёкла — от стенки до стенки держателя, насколько пускают оправа и линза очков (место и углы те же)
+            for k in ("" if edge else "12"):   # стёкла — от стенки до стенки держателя, насколько пускают оправа и линза очков (место и углы те же)
                 yz = band(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE)
                 inner = span(yz, s, u_side)
                 r = run_with(ok_out(np.concatenate([np.c_[np.full(len(yz), u), yz] for u in uf])).reshape(len(uf), len(yz)).all(1), uf, sum(sp["G" + k]) / 2)
@@ -466,6 +547,32 @@ def main():
                 parts[f"Glass_{k}_R"] = slab(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE, sp["G" + k][0] - SLOT, sp["G" + k][1] + SLOT)
                 print(f"  стекло {k}: {sp['G' + k][1] - sp['G' + k][0] + 2 * SLOT:.1f} мм (u {sp['G' + k][0] - SLOT:.1f}…{sp['G' + k][1] + SLOT:.1f}); "
                       f"внутри стенок {inner[0]:.1f}…{inner[1]:.1f}, без касания оправы и линзы {r[0]:.1f}…{r[1]:.1f}")
+            if edge:   # у носа стёкла и линза — до стенки держателя (+SLOT в неё): дальше её скоса (носоупоры) они торчали бы
+                nose_u = (lambda z: float(EDGE[zi(z), 0] + s_at(z) + WALL + POCKET)) if glue else (lambda z: float(EDGE[zi(z), 0] + s_at(z) + WALL - SLOT))
+                fz = (float(sec["F2"][1]), float(sec["F1"][1]))
+                fnose = [float(EDGE[zi(z), 0] + s_at(z) + 0.5) if glue else nose_u(z) for z in fz]   # GLUE: линза — до наружной кромки
+                kf = (fnose[1] - fnose[0]) / (fz[1] - fz[0])   # линза — прямой рез через эти точки (вид спереди), продлённый за её концы
+                knife = lambda du=0.0: Part.Face(Part.makePolygon([V(u + du, -40, z) for u, z in (lambda q: q + q[:1])(
+                    [(-20, fz[0] - 30), (fnose[0] - 30 * kf, fz[0] - 30), (fnose[1] + 30 * kf, fz[1] + 30), (-20, fz[1] + 30)])])).extrude(V(0, 100, 0))
+                parts["Fresnel_R"] = parts["Fresnel_R"].cut(knife())
+                loF = float(parts["Fresnel_R"].BoundBox.XMin) + SLOT
+                hiF = min(hiF, float(parts["Fresnel_R"].BoundBox.XMax) - SLOT)   # GLUE: у виска обрезана
+                sp["F"] = (loF, hiF)
+                # GLUE: дальний конец стекла у носа — не дальше края линзы на его высоте (+0.3): со стороны глаза его не видно
+                lens_nose = lambda z: float(parts["Fresnel_R"].common(Part.makeBox(200, 200, 0.2, V(-50, -50, z - 0.1))).BoundBox.XMin) + 0.3
+                tip = max(edge["plates"][0]["lo"][0], nose_u(sec["A"][1]))
+                nose = [tip] + [max(edge["plates"][i]["lo"][1], nose_u(sec["E" + k][1]), lens_nose(sec["E" + k][1]) if glue else -1e9)
+                                for i, k in enumerate("12")]
+                if glue:   # концы стёкол — по прямой стенки (параллельно кромке), если проём линзы очков не требует дальше
+                    nose = [tip] + [max(nose[i + 1], tip + bl * (sec["E" + k][1] - sec["A"][1])) for i, k in enumerate("12")]
+                for i, k in enumerate("12"):
+                    edge["plates"][i]["lo"] = [tip, nose[i + 1]]
+                    parts[f"Glass_{k}_R"] = trapezoid(sec["A"], sec["E" + k], toward_eye(sec["g" + k]), GLASS_PLATE, edge["plates"][i]["lo"], edge["plates"][i]["hi"])
+                    if glue:   # концы стёкол сошлифованы по плоскости линзы, у острия — стык «на ус» (как в подборе выше)
+                        parts[f"Glass_{k}_R"] = parts[f"Glass_{k}_R"].cut(aft).cut(miter[k])
+                    sp["G" + k] = (min(edge["plates"][i]["lo"]) + SLOT, sp["G" + k][1])
+                edge_nose.update(EDGE_NOSE=[round(v, 2) for v in nose], EDGE_NOSE_F=[round(v, 2) for v in fnose])
+                print(f"  у носа — до стенки держателя: стёкла от u {nose[0]:.1f} у острия, {nose[1]:.1f} / {nose[2]:.1f} у концов; линза от u {fnose[0]:.1f}…{fnose[1]:.1f}")
             poly_face = Part.Face(Part.makePolygon([V(u, 0, z) for u, z in hp + hp[:1]]))
             rim = lambda off=0.0: poly_face.makeOffset2D(off).OuterWire if off else poly_face.OuterWire
             print(f"  контур держателя: до {max(0.0, -cpts[:, 1].min() - 25):.1f} / {max(0.0, cpts[:, 1].max() - 25):.1f} мм ниже / выше z ±25; "
@@ -478,60 +585,156 @@ def main():
 
         def nose_cutter(grow=0.0):
             """Всё со стороны носа от кромки: край ободка, сдвинутый к виску на s(y) + grow — ровный скос по глубине."""
-            zs = np.linspace(zc0, zc1, 31)
+            zs = np.array([zc0, zc1]) if glue else np.linspace(zc0, zc1, 31)   # GLUE: кромка — прямая, хватит двух точек (одна грань)
             wires = []
             for y in (y0 - 2, ytop + 2):
-                sh = s[0] + s[1] * (y - lid) + grow
-                pts = [V(-20, y, -45), V(EDGE[zi(zs[0]), 0] + sh, y, -45)] + [V(EDGE[zi(z), 0] + sh, y, z) for z in zs] + \
-                      [V(EDGE[zi(zs[-1]), 0] + sh, y, 45), V(-20, y, 45)]
+                sh = (lambda z: s_at(z) + grow) if glue else (lambda z, sh_=s[0] + s[1] * (y - lid) + grow: sh_)
+                pts = [V(-20, y, -45), V(EDGE[zi(zs[0]), 0] + sh(zs[0]), y, -45)] + [V(EDGE[zi(z), 0] + sh(z), y, z) for z in zs] + \
+                      [V(EDGE[zi(zs[-1]), 0] + sh(zs[-1]), y, 45), V(-20, y, 45)]
                 wires.append(Part.makePolygon(pts + pts[:1]))
             return Part.makeLoft(wires, True, True)
 
         side = lambda du=0.0: Part.makeBox(60, 100, 120, V(u_side + du, -40, -60))
         cut_nose = nose_cutter()
-        if beyond:   # дисплеи закрыты и у носа: скос не режет стенку вокруг них (проверка лица и носоупоров — ниже, по телу)
-            gr = lambda yz, d: np.vstack([yz + [dy, dz] for dy in (-d, d) for dz in (-d, d)])
+        if glue:
+            # Рамка по контуру ободка, спереди открыта. Спинка к глазу — грани ровно по передним сторонам дисплеев и линзы (они клеятся
+            # снаружи и закрывают держатель), в гранях окна; между окнами — перемычки, на их уступ ложатся дальние края стёкол «V».
+            # Стёкла вставляются спереди: у носа — уступ в стенке, у виска — торцом к стенке; за ней к виску — пустой отсек.
+            bord = {k: max(0.0, (sb.XLength - P[f"D{k}_L"]) / 2) for k in "12"}   # тёмная кромка стекла дисплея вдоль разреза — полоса под клей
+            g1a, g1b = sec["S1"] - sec["d1"] * bord["1"], sec["D1"] + sec["d1"] * bord["1"]
+            g2a, g2b = sec["S2"] - sec["d2"] * bord["2"], sec["D2"] + sec["d2"] * bord["2"]
+            f1, f2 = sec["F1"] - n * FRESNEL_T / 2, sec["F2"] - n * FRESNEL_T / 2
+            back = [g1b + sec["d1"] * 15, g1b, g1a, f1, f2, g2a, g2b, g2b + sec["d2"] * 15]   # линза — до дисплеев, реек нет
+            ytop = max(p_[0] for p_ in back) + 1
+            sect = lambda pts, yf: Part.Face(Part.makePolygon([V(-10, y, z) for y, z in [(yf, pts[0][1])] + [tuple(p_) for p_ in pts] + [(yf, pts[-1][1]), (yf, pts[0][1])]])).extrude(V(G["RIM_W"] + 40, 0, 0))
+            holder = G["prism"](rim(), y0, ytop - y0 + 2).common(sect(back, y0 - 1)).cut(cut_nose).cut(side())
+            assert holder.Volume > 100, "держатель-рамка пустой — сечение спинки: " + " ".join(f"({p_[0]:.1f},{p_[1]:.1f})" for p_ in back)
+            far = y0 - 20
+            inner = [p_ - np.array([WALL, 0]) for p_ in back]   # спинка толщиной WALL
+            wall_u = max(max(p_["hi"]) for p_ in edge["plates"])   # стёкла у виска — торцом к стенке
+            cavity = (G["prism"](rim(-WALL), far - 1, ytop - far + 5).cut(nose_cutter(WALL)).cut(side(-WALL)).common(sect(inner, far))
+                      .cut(Part.makeBox(60, 200, 120, V(wall_u, -100, -60))))   # дальше к виску — сплошь (без пустого отсека)
+            holder = holder.cut(cavity)
+            wins = []
+            for i, k in enumerate("12"):   # окна под светящуюся часть дисплеев
+                ne = toward_eye(sec["d" + k])
+                uc = b["placed"][i][0]
+                near = sec["S" + k] - sec["d" + k] * (bord[k] + 2.5)   # у ближнего торца — до линзы: там лучи от концов стёкол
+                wins.append(slab(near + ne * 0.5, sec["D" + k] + ne * 0.5, -ne, WALL + 1.5, uc - sb.YLength / 2 + SHELF, uc + sb.YLength / 2 - SHELF))
+                holder = holder.cut(wins[-1])
+            n3 = np.array([0, *n])   # окно линзы — круг диска и полоса устья минус полоса под клей LEDGE, у носа — по срезу
+            win = Part.makeCylinder(P["LENS_DISC"] / 2 - LEDGE, WALL + 2, V(*(np.array(edge["lens_center"]) - n3 * (FRESNEL_T / 2 + WALL + 1.5))), V(*n3))
+            win = (win.common(slab(f1 - m_ * LEDGE - n * (WALL + 1.5), f2 + m_ * LEDGE - n * (WALL + 1.5), n, WALL + 2, loF - 10, hiF + 10))
+                   .cut(knife(LEDGE)).common(Part.makeBox(wall_u + 10, 200, 120, V(-10, -100, -60))))
+            holder = holder.cut(win)
+            chans = []   # стёкла входят спереди: место стекла, продлённое вперёд (до задней его стороны — уступ); режется после полок и ниш
             for i, k in enumerate("12"):
-                cover = channel(gr(apply(mats[i], rigid)[:, 1:], POCKET + WALL), parts[f"Display_{k}_R"].BoundBox.XMin - POCKET - WALL, u_side, ahead=0)
-                cut_nose = cut_nose.cut(cover)
-        holder = G["prism"](rim(), y0, ytop - y0).common(profile_solid).cut(cut_nose).cut(side())
-        shell = holder.copy()   # BEYOND: из него — накладка за силуэтом оправы (ниже)
-        # ход света: по контуру со стенкой WALL; в разрезе — между дисплеями, стёклами и линзой и дальше к линзе очков
-        far = y0 - 20
-        poly = [(far, sec["D1"][1]), tuple(sec["D1"]), tuple(sec["S1"]), tuple(sec["E1"]), tuple(sec["F1"] - n * FRESNEL_T / 2),
-                tuple(sec["F2"] - n * FRESNEL_T / 2), tuple(sec["E2"]), tuple(sec["S2"]), tuple(sec["D2"]), (far, sec["D2"][1])]
-        cavity = (G["prism"](rim(-WALL), far - 1, ytop - far + 5).cut(nose_cutter(WALL)).cut(side(-WALL))
-                  .common(Part.Face(Part.makePolygon([V(-10, y, z) for y, z in poly + poly[:1]])).extrude(V(G["RIM_W"] + 20, 0, 0))))
-        if beyond:   # ход света — до концов стёкол (стёкла от стенки до стенки); дальше к виску держатель сплошной, шлейфы в нём
-            cavity = cavity.cut(Part.makeBox(60, 200, 120, V(max(sp["G1"][1], sp["G2"][1]), -100, -60)))
-        holder = holder.cut(cavity)
-        # пазы для вставки спереди: линза (потом окно к глазу — она лежит на полке), стёкла, дисплеи со шлейфом
-        grow = lambda yz, d: np.vstack([yz + [dy, dz] for dy in (-d, d) for dz in (-d, d)])
-        fres_yz = np.array([sec["F1"] - n * FRESNEL_T / 2, sec["F2"] - n * FRESNEL_T / 2, sec["F1"] + n * FRESNEL_T / 2, sec["F2"] + n * FRESNEL_T / 2])
-        holder = holder.cut(channel(grow(fres_yz, POCKET), loF - SLOT - POCKET, hiF + SLOT + POCKET))
-        holder = holder.cut(slab(sec["F1"] - m_ * LEDGE, sec["F2"] + m_ * LEDGE, n, 30, loF + LEDGE, hiF - LEDGE))
-        slots, pockets = [], []
-        for i, k in enumerate("12"):
-            lo, hi = sp["G" + k]
-            nk = toward_eye(sec["g" + k])
-            plate_yz = np.array([sec["A"], sec["E" + k], sec["A"] + nk * GLASS_PLATE, sec["E" + k] + nk * GLASS_PLATE])
-            holder = holder.cut(channel(grow(plate_yz, POCKET), lo - SLOT - POCKET, hi + SLOT + POCKET))
-            bb = parts[f"Display_{k}_R"].BoundBox   # дисплей целиком со шлейфом: по сечению жёсткой части, по ширине — вся модель
-            rb = apply(mats[i], rigid)
-            if beyond:   # шлейф закрыт держателем (карман, без окна наружу); спереди открыт только паз жёсткой части
-                slots.append(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, float(rb[:, 0].max()) + POCKET))
-                pockets.append(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, bb.XMax + POCKET, ahead=0))
-                holder = holder.cut(slots[-1]).cut(pockets[-1])
-            else:
-                holder = holder.cut(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, bb.XMax + POCKET))
-        parts["Holder_R"] = holder
-        for sh in [shell] + slots + pockets:
-            sh.transformShape(MAT)
+                pl, nk, g_ = edge["plates"][i], toward_eye(sec["g" + k]), sec["g" + k]
+                corners = [(pl[e_][t_], float((pe + nk * off)[1])) for t_, pe in ((0, sec["A"]), (1, sec["E" + k])) for off in (0, GLASS_PLATE) for e_ in ("lo", "hi")]
+                quad = hull2d(np.array([(u + du, z + dz) for u, z in corners for du in (-POCKET, POCKET) for dz in (-POCKET, POCKET)]))   # обе стороны стекла
+                swept = Part.Face(Part.makePolygon([V(u, far, z) for u, z in quad + quad[:1]])).extrude(V(0, ytop - far + 5, 0))
+                b0, b1 = sec["A"] + nk * (GLASS_PLATE + POCKET) - g_ * 40, sec["E" + k] + nk * (GLASS_PLATE + POCKET) + g_ * 5
+                front_of = Part.Face(Part.makePolygon([V(-20, *p_) for p_ in (b0, b1, b1 - [60, 0], b0 - [60, 0], b0)])).extrude(V(G["RIM_W"] + 60, 0, 0))
+                chans.append(swept.common(front_of).cut(nose_cutter(WALL)).cut(Part.makeBox(60, 200, 120, V(wall_u, -100, -60))))
+            # ниши под дисплеи: вокруг стекла дисплея — сплошной пластик высотой NICHE до края держателя (не бровка); место стекла и
+            # канавка шлейфа к виску вырезаны: дисплей прижимается и сам встаёт на место
+            gr2 = lambda yz, d: np.vstack([yz + [dy, dz] for dy in (-d, d) for dz in (-d, d)])
+            dcuts = []   # места дисплеев и канавки шлейфов — вырезаются в самом конце, после всех наращиваний
+            for i, k in enumerate("12"):
+                d_, ne, uc = sec["d" + k], toward_eye(sec["d" + k]), b["placed"][i][0]
+                ga, gb = sec["S" + k] - d_ * bord[k], sec["D" + k] + d_ * bord[k]
+                u_n, u_t = uc - sb.YLength / 2 - POCKET, uc + sb.YLength / 2 + POCKET
+                blk = slab(ga, gb + d_ * 25, ne, NICHE, -20, G["RIM_W"] + 40)   # до края держателя, и у виска — вокруг шлейфа
+                rb_yz = apply(mats[i], rigid)[:, 1:]   # сечение всей модели дисплея (стекло с корпусом)
+                seat = channel(gr2(np.vstack([rb_yz, rb_yz + ne * 6]), POCKET + 0.1), u_n, u_t, ahead=0)   # место дисплея и путь сзади
+                holder = holder.fuse(blk.common(G["prism"](rim(), y0, 60)).cut(cut_nose).cut(side()))
+                # канавка шлейфа к виску — по сечению самого шлейфа (не всего дисплея) и открыта назад к глазу: дисплей ставится сзади
+                fl = parts[f"Display_{k}_R"].common(Part.makeBox(80, 200, 200, V(u_t + 0.5, -100, -100)))   # сечение одного шлейфа (без стекла)
+                fyz = np.array([[v.Point.y, v.Point.z] for v in fl.Vertexes])
+                flexg = channel(gr2(np.vstack([fyz, fyz + ne * 6]), 0.3), u_t, fl.BoundBox.XMax + 0.5, ahead=0)   # за торцом стекла: полочка цела
+                dcuts += [seat, flexg]
+            # вокруг линзы — сплошь толщиной с линзу, на 4 мм за её концы, до краёв держателя (у виска — упор, где линза обрезана): без
+            # впадин в углах у торцов линзы и дисплеев; паз линзы — ровно по её форме (вырезается в конце, как места дисплеев)
+            lz = slab(f1 + m_ * 4, f2 - m_ * 4, n, FRESNEL_T, -20, G["RIM_W"] + 40)
+            holder = holder.fuse(lz.common(G["prism"](rim(), y0, 60)).cut(cut_nose).cut(side()))
+            dcuts += [parts["Fresnel_R"]] + wins
+            # полки под стёкла у носа и у виска: под краем стекла GUIDE мм, толщиной GUIDE, вдоль края (косого) — стекло ложится на них
+            env = G["prism"](rim(), y0, ytop - y0 + 2).common(sect(back, y0 - 1)).cut(cut_nose).cut(side())
+            for i, k in enumerate("12"):
+                pl, nk = edge["plates"][i], toward_eye(sec["g" + k])
+                p0, p1 = sec["A"] + nk * (GLASS_PLATE + POCKET), sec["E" + k] + nk * (GLASS_PLATE + POCKET)
+                for lo_, hi_ in (([v - 3 for v in pl["lo"]], [v + GUIDE for v in pl["lo"]]), ([v - GUIDE for v in pl["hi"]], [v + 3 for v in pl["hi"]])):
+                    holder = holder.fuse(trapezoid(p0, p1, nk, GUIDE, lo_, hi_).cut(aft).common(env))
+            # внутри «V» у стенки виска, где лучи не идут, — сплошь: между задними сторонами стёкол и плоскостью линзы
+            def cross_pt(p0_, d0_, p1_, d1_):
+                t_ = np.linalg.solve(np.array([d0_, -d1_]).T, p1_ - p0_)
+                return p0_ + d0_ * t_[0]
+            nk1, nk2 = toward_eye(sec["g1"]), toward_eye(sec["g2"])
+            bp1, bp2 = sec["A"] + nk1 * (GLASS_PLATE + POCKET), sec["A"] + nk2 * (GLASS_PLATE + POCKET)
+            fp_ = f1 - n * 0.05
+            vtri = [cross_pt(bp1, sec["g1"], bp2, sec["g2"]), cross_pt(bp1, sec["g1"], fp_, m_), cross_pt(bp2, sec["g2"], fp_, m_)]
+            vin = Part.Face(Part.makePolygon([V(-20, *p_) for p_ in vtri + vtri[:1]])).extrude(V(G["RIM_W"] + 60, 0, 0))
+            ru = edge["rays_u"]
+            vfill = vin.common(Part.makeBox(60, 200, 120, V(ru[1] + 0.5, -100, -60)))   # только у виска (у носа видно сквозь окно линзы — убрано)
+            holder = holder.fuse(vfill.common(env))
+            for c_ in chans + dcuts:
+                holder = holder.cut(c_)
+            holder = holder.removeSplitter()
+            shell, slots, pockets = None, [], []
+            parts["Holder_R"] = holder
+        else:
+            if beyond:   # дисплеи закрыты и у носа: скос не режет стенку вокруг них (проверка лица и носоупоров — ниже, по телу)
+                gr = lambda yz, d: np.vstack([yz + [dy, dz] for dy in (-d, d) for dz in (-d, d)])
+                for i, k in enumerate("12"):
+                    cover = channel(gr(apply(mats[i], rigid)[:, 1:], POCKET + WALL), parts[f"Display_{k}_R"].BoundBox.XMin - POCKET - WALL, u_side, ahead=0)
+                    cut_nose = cut_nose.cut(cover)
+
+            holder = G["prism"](rim(), y0, ytop - y0).common(profile_solid).cut(cut_nose).cut(side())
+            shell = holder.copy()   # BEYOND: из него — накладка за силуэтом оправы (ниже)
+            # ход света: по контуру со стенкой WALL; в разрезе — между дисплеями, стёклами и линзой и дальше к линзе очков
+            far = y0 - 20
+            poly = [(far, sec["D1"][1]), tuple(sec["D1"]), tuple(sec["S1"]), tuple(sec["E1"]), tuple(sec["F1"] - n * FRESNEL_T / 2),
+                    tuple(sec["F2"] - n * FRESNEL_T / 2), tuple(sec["E2"]), tuple(sec["S2"]), tuple(sec["D2"]), (far, sec["D2"][1])]
+            cavity = (G["prism"](rim(-WALL), far - 1, ytop - far + 5).cut(nose_cutter(WALL)).cut(side(-WALL))
+                      .common(Part.Face(Part.makePolygon([V(-10, y, z) for y, z in poly + poly[:1]])).extrude(V(G["RIM_W"] + 20, 0, 0))))
+            if beyond:   # ход света — до концов стёкол (стёкла от стенки до стенки); дальше к виску держатель сплошной, шлейфы в нём
+                # стёкла заходят в стенку у виска на SLOT; с формами из расчёта — упираются торцом (паз срезал бы край картинки)
+                wall_u = max(max(p_["hi"]) for p_ in edge["plates"]) if edge else max(sp["G1"][1], sp["G2"][1])
+                if edge and wall_u < edge["rays_u"][1] + 0.2:
+                    print(f"  ВНИМАНИЕ: стенка у виска (u {wall_u:.1f}) у самого хода лучей (до u {edge['rays_u'][1]:.1f})")
+                cavity = cavity.cut(Part.makeBox(60, 200, 120, V(wall_u, -100, -60)))
+            holder = holder.cut(cavity)
+            # пазы для вставки спереди: линза (потом окно к глазу — она лежит на полке), стёкла, дисплеи со шлейфом
+            grow = lambda yz, d: np.vstack([yz + [dy, dz] for dy in (-d, d) for dz in (-d, d)])
+            fres_yz = np.array([sec["F1"] - n * FRESNEL_T / 2, sec["F2"] - n * FRESNEL_T / 2, sec["F1"] + n * FRESNEL_T / 2, sec["F2"] + n * FRESNEL_T / 2])
+            holder = holder.cut(channel(grow(fres_yz, POCKET), loF - SLOT - POCKET, hiF + SLOT + POCKET))
+            window = slab(sec["F1"] - m_ * LEDGE, sec["F2"] + m_ * LEDGE, n, 30, loF + LEDGE, hiF - LEDGE)   # окно к глазу; линза лежит на полке LEDGE
+            if edge:
+                window = lens_face(sec, LEDGE).extrude(V(0, *(n * 30))).common(slab(sec["F1"] - m_ * LEDGE, sec["F2"] + m_ * LEDGE, n, 30, loF - 10, hiF + 10))
+                window = window.cut(knife(LEDGE))   # у носа линза срезана по стенке — окно короче её на полку
+            holder = holder.cut(window)
+            slots, pockets = [], []
+            for i, k in enumerate("12"):
+                lo, hi = sp["G" + k]
+                nk = toward_eye(sec["g" + k])
+                plate_yz = np.array([sec["A"], sec["E" + k], sec["A"] + nk * GLASS_PLATE, sec["E" + k] + nk * GLASS_PLATE])
+                holder = holder.cut(channel(grow(plate_yz, POCKET), lo - SLOT - POCKET, hi + SLOT + POCKET))
+                bb = parts[f"Display_{k}_R"].BoundBox   # дисплей целиком со шлейфом: по сечению жёсткой части, по ширине — вся модель
+                rb = apply(mats[i], rigid)
+                if beyond:   # шлейф закрыт держателем (карман, без окна наружу); спереди открыт только паз жёсткой части
+                    slots.append(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, float(rb[:, 0].max()) + POCKET))
+                    pockets.append(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, bb.XMax + POCKET, ahead=0))
+                    holder = holder.cut(slots[-1]).cut(pockets[-1])
+                else:
+                    holder = holder.cut(channel(grow(rb[:, 1:], POCKET), bb.XMin - POCKET, bb.XMax + POCKET))
+            parts["Holder_R"] = holder
+            for sh in [shell] + slots + pockets:
+                sh.transformShape(MAT)
     for name in list(parts):
         parts[name].transformShape(MAT)
     if "Holder_R" in parts:
         holder = parts["Holder_R"].cut(front)   # спереди — точно по задней стороне оправы
-        if beyond:
+        if beyond and not glue:
             # за силуэтом оправы держатель доходит до её передней поверхности — дисплеи и шлейфы закрыты и спереди (накладка);
             # у виска — до шарнира, от него с зазором
             sil = Part.Face(S["wire"](np.array(fit["outline"]))).makeOffset2D(CLEAR).extrude(V(0, 80, 0)).translate(V(0, -20, 0))
@@ -551,9 +754,13 @@ def main():
     bad = [nm for nm, sh in parts.items() if not sh.isValid()]
     assert not bad, f"битая геометрия, файл не сохранён: {bad}"
     b["placed"] = [(b["placed"][i][0], mats[i]) for i in range(2)]   # для проверок ниже — уже с зазорами
-    clash = [f"{p1} и {p2}" for p1, p2 in (("Display_1_R", "Glass_1_R"), ("Display_2_R", "Glass_2_R"), ("Display_1_R", "Fresnel_R"),
+    clash = [f"{p1} и {p2}" for p1, p2 in (("Glass_1_R", "Glass_2_R"), ("Display_1_R", "Glass_1_R"), ("Display_2_R", "Glass_2_R"), ("Display_1_R", "Fresnel_R"),
              ("Display_2_R", "Fresnel_R"), ("Glass_1_R", "Fresnel_R"), ("Glass_2_R", "Fresnel_R")) if parts[p1].common(parts[p2]).Volume > 1e-3]
     print("  детали друг друга: " + ("касаются " + ", ".join(clash) if clash else "не касаются"))
+    if "Holder_R" in parts:
+        inside_h = [f"{nm} {parts[nm].common(parts['Holder_R']).Volume:.1f} мм³" for nm in parts if nm.endswith("_R") and nm != "Holder_R"
+                    and parts[nm].common(parts["Holder_R"]).Volume > 0.05]
+        print("  детали в держатель: " + (", ".join(inside_h) if inside_h else "не заходят"))
 
     # подобранное — в ключах страницы (линза — в устье)
     mid = {k: (sp["G" + k][0] + sp["G" + k][1]) / 2 for k in "12"}
@@ -564,6 +771,12 @@ def main():
                        f"D{k}_U": round(b["placed"][int(k) - 1][0] - u0, 2), f"D{k}_W": round(sb.YLength, 2), f"D{k}_GAP": round(gaps[k], 2)})
     for k in ("LENS_GAP", "LENS_Z", "LENS_TILT", "LENS_H"):
         fitted.pop(k, None)
+    fitted.update(edge_nose)   # срез у носа — страница строит стёкла и линзу так же
+    if glue:   # линза за концы устья: снизу, сверху; у виска обрезана
+        fitted["LENS_EXT"] = [round(-shrink[1], 2), round(-shrink[0], 2)]
+        fitted["EDGE_TEMPLE_F"] = round(u_lt, 2)
+    if edge:   # линза из диска: LENS_U на странице — оптический центр (не середина куска)
+        fitted["LENS_U"] = round(edge["lens_center"][0] - (mid["1"] + mid["2"]) / 2, 2)
     with open(os.path.join(HERE, "module2_fit.json"), "w") as f:
         json.dump(fitted, f, ensure_ascii=False)
         f.write("\n")
@@ -619,10 +832,12 @@ def main():
     for nm, sh in parts.items():
         o = add(nm, sh, "Module_" + nm[-1])
         if nm.startswith("Fresnel"):
-            o.Label2 = f"Френель f {1000 / P['LENS_D']:.0f} мм, {hiF - loF + 2 * SLOT:.1f} × {np.linalg.norm(sec['F1'] - sec['F2']):.1f} × {FRESNEL_T:g}"
+            o.Label2 = f"Френель f {1000 / P['LENS_D']:.0f} мм{', из диска ⌀ %g' % P['LENS_DISC'] if P.get('LENS_DISC') else ''}, {hiF - loF + 2 * SLOT:.1f} × {np.linalg.norm(sec['F1'] - sec['F2']):.1f} × {FRESNEL_T:g}"
         elif nm.startswith("Glass"):
             k = nm[6]
-            o.Label2 = f"{sp['G' + k][1] - sp['G' + k][0] + 2 * SLOT:.1f} × {b['L' + k]:.1f} × {GLASS_PLATE:g}"
+            pl = edge and edge["plates"][int(k) - 1]
+            o.Label2 = (f"у острия {pl['hi'][0] - pl['lo'][0]:.1f}, у конца {pl['hi'][1] - pl['lo'][1]:.1f} × {b['L' + k]:.1f} × {GLASS_PLATE:g}" if pl
+                        else f"{sp['G' + k][1] - sp['G' + k][0] + 2 * SLOT:.1f} × {b['L' + k]:.1f} × {GLASS_PLATE:g}")
     for c in head["cornea"]:
         cg = to_glasses(c)
         add("Eye_R" if cg[0] > 0 else "Eye_L", Part.makeSphere(EYE_R, V(*(cg - Fw * EYE_R))), "Head")

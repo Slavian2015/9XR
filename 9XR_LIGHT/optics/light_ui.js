@@ -58,8 +58,12 @@
   const corners = st => (st.lo ? [[st.lo[0], 0], [st.hi[0], 0], [st.hi[1], 1], [st.lo[1], 1]] : [[0, 0], [st.la, 0], [st.la, 1], [0, 1]])
     .map(([a, t]) => L.add(st.c, L.add(L.mul(st.ea, a), L.mul(st.eb, st.lb * t))));
   // общая линза: углы (у краёв устья — по проёму, если EDGE)
-  const lensCorners = C => (C.lo ? [[C.lo[0] - C.w, -1], [C.hi[0] - C.w, -1], [C.hi[1] - C.w, 1], [C.lo[1] - C.w, 1]] : [[-C.w, -1], [C.w, -1], [C.w, 1], [-C.w, 1]])
-    .map(([a, b]) => L.add(C.c, L.add(L.mul(C.H, a), L.mul(C.U, b * C.h))));
+  const lensCorners = C => {   // с косыми краями (EDGE) — продолжены и за концы устья, если линза выше (ext)
+    const ex = C.ext || [0, 0], t = [-ex[0] / (2 * C.h), 1 + ex[1] / (2 * C.h)], b = [-C.h - ex[0], C.h + ex[1]];
+    const at = (e, k) => e[0] + (e[1] - e[0]) * t[k] - C.w;
+    return (C.lo ? [[at(C.lo, 0), b[0]], [at(C.hi, 0), b[0]], [at(C.hi, 1), b[1]], [at(C.lo, 1), b[1]]] : [[-C.w, b[0]], [C.w, b[0]], [C.w, b[1]], [-C.w, b[1]]])
+      .map(([a, v]) => L.add(C.c, L.add(L.mul(C.H, a), L.mul(C.U, v))));
+  };
 
   // контур общей линзы: углы, а если вырезана из диска (r) — пересечение с кругом (обход по углу от оптического центра)
   function lensOutline(C) {
@@ -152,7 +156,7 @@
     g.beginPath(); g.moveTo(X(la), Y(bot) + 10); g.lineTo(X(lb), Y(bot) + 10); g.moveTo(X(lb) + 10, Y(top)); g.lineTo(X(lb) + 10, Y(bot));
     g.strokeStyle = LENS; g.lineWidth = 1.5; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 3;
     text(`длина ${fmt(la - lb, 0)} мм`, (X(la) + X(lb)) / 2, Y(bot) + 26);
-    g.save(); g.translate(X(lb) + 24, (Y(top) + Y(bot)) / 2); g.rotate(-Math.PI / 2); text(`высота ${fmt(2 * C.h)} мм`, 0, 0); g.restore();
+    g.save(); g.translate(X(lb) + 24, (Y(top) + Y(bot)) / 2); g.rotate(-Math.PI / 2); text(`высота ${fmt(top - bot)} мм`, 0, 0); g.restore();
     g.textAlign = 'start';
   }
 
@@ -292,7 +296,7 @@
                   ['глаз → линза очков', `${vx ? fmt(vx.s) : '—'} мм`],
                   ['глаз → ближайшая деталь', `${fmt(gap)} мм`, gap < 3 ? 'bad' : ''],
                   ...(S.common && S.common.r ? [['линза: диск', `⌀ ${fmt(2 * S.common.r, 0)} мм, f ${fmt(1 / S.common.ph, 0)} мм`]] : []),
-                  ...(S.common ? [['линза: длина (слева направо)', `${fmt((us => Math.max(...us) - Math.min(...us))(lensOutline(S.common).map(q => L.dot(q, S.common.H))), 0)} мм`], ['линза: высота (сверху вниз)', `${fmt(2 * S.common.h)} мм`]] : [])];
+                  ...(S.common ? [['линза: длина (слева направо)', `${fmt((us => Math.max(...us) - Math.min(...us))(lensOutline(S.common).map(q => L.dot(q, S.common.H))), 0)} мм`], ['линза: высота (сверху вниз)', `${fmt(2 * S.common.h + (S.common.ext || [0, 0])[0] + (S.common.ext || [0, 0])[1])} мм`]] : [])];
     $('numbers').innerHTML = '<table>' + rows.map(([k, v, c]) => `<tr><td>${k}</td><td class="${c || ''}"><b>${v}</b></td></tr>`).join('') + '</table>';
   }
 

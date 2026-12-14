@@ -78,7 +78,8 @@
     const s = dot(sub(C.c, p), C.a) / dp;
     if (!(s > 1e-6)) return null;
     const q = add(p, mul(d, s)), h = sub(q, C.c), hh = dot(h, C.H), hu = dot(h, C.U), ho = hu - (C.v || 0);   // ho — от оптического центра
-    if (Math.abs(hu) > C.h || !inside(C, hh + C.w, (hu + C.h) / (2 * C.h), 2 * C.w)) return null;
+    const ex = C.ext || [0, 0];   // линза выше устья: снизу ex[0], сверху ex[1] (до дисплеев; концы стёкол сошлифованы по её плоскости)
+    if (hu < -C.h - ex[0] || hu > C.h + ex[1] || !inside(C, hh + C.w, (hu + C.h) / (2 * C.h), 2 * C.w)) return null;
     if (C.r && hh * hh + ho * ho > C.r * C.r) return null;              // круглый диск Френеля радиуса r вокруг оптического центра
     const tau = mul(sub(d, mul(C.a, dp)), 1 / Math.abs(dp));          // наклон к оси на 1 мм хода
     const bent = sub(tau, add(mul(C.H, C.ph * hh), mul(C.U, C.pv * ho)));
@@ -281,7 +282,7 @@
     for (const [s, ids] of sides) {
       let y = B.lid + P.C_Y, z = P.C_Z;
       for (const [n, id] of ids.entries()) {
-        const a = rad(P[id + '_A']), len = P[id + '_L'], w = P[id + '_W'], dz = P[id + '_Z'] || 0, du = P[id + '_U'] || 0;
+        const a = rad(P[id + '_A']), len = P[id + '_L'], w = P[id + '_W'], dz = P[id + '_Z'] || 0, du = P[id + '_U'] || 0, dy = P[id + '_Y'] || 0;   // _Y — к глазу
         const eb = add(mul(F.ey, Math.sin(a)), mul(F.ez, s * Math.cos(a)));
         const display = id[0] === 'D';
         if (display && n > 0) {  // стекло дисплея длиннее светящейся части: оно начинается за концом стекла с зазором _GAP
@@ -289,7 +290,7 @@
           y += off * Math.sin(a);
           z += s * off * Math.cos(a);
         }
-        (display ? S.displays : S.glasses).push(strip(B.at(GEO.u_mid + (P.C_U || 0) + du - w / 2, y, z + dz), F.eu, w, eb, len, display ? mul(F.ey, -1) : null));
+        (display ? S.displays : S.glasses).push(strip(B.at(GEO.u_mid + (P.C_U || 0) + du - w / 2, y + dy, z + dz), F.eu, w, eb, len, display ? mul(F.ey, -1) : null));
         y += len * Math.sin(a);
         z += s * len * Math.cos(a);
       }
@@ -305,7 +306,7 @@
       S.common = { c: add(mul(add(e1, e2), 0.5), add(mul(a, -(P.LENS_OFF ?? 1.5)), mul(F.eu, P.LENS_U || 0))), a, H: F.eu, U: dot(U, m) < 0 ? mul(U, -1) : U,
                    ph: (P.LENS_D || 0) / 1000, pv: ((P.LENS_D || 0) + (P.LENS_C || 0)) / 1000,
                    w: (P.LENS_W ?? 40) / 2, h: Math.abs(dot(sub(e1, e2), U)) / 2,
-                   v: P.LENS_V || 0, r: (P.LENS_DISC || 0) / 2 };   // LENS_V — оптический центр выше середины устья; LENS_DISC — диаметр диска, мм
+                   v: P.LENS_V || 0, r: (P.LENS_DISC || 0) / 2, ext: P.LENS_EXT || [0, 0] };   // LENS_EXT — линза за концы устья (пишет module2.py)   // LENS_V — оптический центр выше середины устья; LENS_DISC — диаметр диска, мм
     }
     if (P.EDGE) edges(GEO, S);
     return S;
@@ -340,14 +341,17 @@
     // у носа край идёт по оправе; у виска — одна прямая поперёк (по просьбе: без треугольников) там, где стёкла ещё не подходят к линзе
     const tip = { lo: Math.max(...lims.map(l => l.lo[0])), hi: Math.min(...lims.flatMap(l => l.hi)) };
     const end = (k0, lim, side) => T.slice(1).reduce((k1, t, j) => side > 0 ? Math.min(k1, k0 + (lim[j + 1] - k0) / t) : Math.max(k1, k0 + (lim[j + 1] - k0) / t), side > 0 ? Infinity : -Infinity);
-    for (const l of lims) {
-      l.G.lo = [tip.lo, end(tip.lo, l.lo, -1)].map(v => v - l.u0);
+    const N = S.P.EDGE_NOSE;   // срез у носа по стенке держателя (пишет module2.py): u у острия, у конца стекла 1, у конца стекла 2
+    lims.forEach((l, j) => {
+      l.G.lo = (N ? [N[0], N[j + 1]] : [tip.lo, end(tip.lo, l.lo, -1)]).map(v => v - l.u0);
       l.G.hi = [tip.hi, tip.hi].map(v => v - l.u0);
-    }
+    });
     const C = S.common;
     if (C && C.U) {
       const ends = [-1, 1].map(sg => across(z(add(C.c, mul(C.U, sg * C.h)))));
-      if (ends.every(Boolean)) { const uc = u(C.c) - C.w; C.lo = ends.map(r => r[0] - uc); C.hi = ends.map(r => r[1] - uc); }
+      const NF = S.P.EDGE_NOSE_F;   // у носа — по стенке держателя (u у нижнего и верхнего конца), если она дальше проёма
+      const TF = S.P.EDGE_TEMPLE_F;   // у виска линза обрезана (там лучи не идут; дальше — упор держателя), пишет module2.py
+      if (ends.every(Boolean)) { const uc = u(C.c) - C.w; C.lo = ends.map((r, i) => Math.max(r[0], NF ? NF[i] : -Infinity) - uc); C.hi = ends.map(r => Math.min(r[1], TF ?? Infinity) - uc); }
     }
   }
 
