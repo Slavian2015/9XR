@@ -23,9 +23,10 @@ if (DISP) { SCREEN[0] = GEO.screen[0] = DISP[1] + 2.5; GEO.screen[1] = DISP[0]; 
 const VARS = FREE
   ? { G1_A: [0, 60], G2_A: [0, 60], D1_A: [-90, 40], D2_A: [-90, 40], G1_L: [5, 30], G2_L: [5, 30], C_Y: [-4, 12], C_Z: [-10, 10], ...(SIZE || SOLVE ? {} : { LENS_D: [0, +(process.env.LMAX || 20)] }),
       ...(process.env.GAPS ? { D1_GAP: [0.3, 3], D2_GAP: [0.3, 3] } : {}) }   // GAPS=1 — и зазор дисплея от конца стекла
-  : { G1_A: [0, 50], G2_A: [0, 50], D1_A: [-80, 10], D2_A: [-80, 10], G1_L: [8.5, 16.5], G2_L: [8.5, 16.5], C_Y: [-2, 8], C_Z: [-6, 4], LENS_D: [0, 16] };
+  : { G1_A: [0, 50], G2_A: [0, 50], D1_A: [-80, 10], D2_A: [-80, 10], G1_L: [6, 16.5], G2_L: [6, 16.5], C_Y: [-5, 8], C_Z: [-6, 4], LENS_D: [0, 16] };   // 19.12: стёкла от 6, глубина от −5 (нынешние 8 и −2.85 были за краем)
 
 if (process.env.GL) { delete VARS.G1_L; delete VARS.G2_L; }
+if (process.env.DY) Object.assign(VARS, { D1_Y: [-1.5, 3], D2_Y: [-1.5, 3], LENS_OFF: [1, 4] });   // DY=1 — и дисплеи к глазу/к линзе очков, и линза от устья к глазу
 if (process.env.FIXZ) delete VARS.C_Z;
 if (process.env.FIXD) delete VARS.LENS_D;   // FIXD=1 — сила линзы задана (своя линза пользователя), не подбирать
 if (process.env.CYL) VARS.LENS_C = [-6, 6];   // CYL=1 — и цилиндр общей линзы (добавка по вертикали): против астигматизма
@@ -78,7 +79,7 @@ function fits(P) {   // разрез модуля: вершина, стёкла,
     E[k] = add(A, g, P[`G${k}_L`]);
     for (let t = 0; t <= 1.0001; t += 0.1) { const p = add(A, g, t * P[`G${k}_L`]); (AL.maskG1 ? own[k] : pts).push(p, add(p, eyeN(g), 1)); }
     const off = Math.max(0, (SCREEN[0] - P[`D${k}_L`]) / 2) + (P[`D${k}_GAP`] ?? 0.3);   // стекло дисплея — за концом стекла с зазором
-    const mid = add(E[k], d, off + P[`D${k}_L`] / 2), n = eyeN(d);
+    const mid = add(add(E[k], d, off + P[`D${k}_L`] / 2), [P[`D${k}_Y`] || 0, 0]), n = eyeN(d);   // _Y — сдвиг дисплея к глазу
     for (let t = -0.5; t <= 0.5001; t += 0.1) { const p = add(mid, d, t * SCREEN[0]); dpts[k].push(p, add(p, n, SCREEN[1])); }
   }
   const m = [E['1'][0] - E['2'][0], E['1'][1] - E['2'][1]], ml = Math.hypot(...m), mu = [m[0] / ml, m[1] / ml], n = eyeN(mu);
@@ -203,7 +204,8 @@ function score(P) {
 }
 
 const start = Object.assign({}, base, FREE && !process.env.KEEPW ? { G1_W: 60, G2_W: 60, G1_U: 0, G2_U: 0, D1_U: 0, D2_U: 0, LENS_W: 60, LENS_U: 0, LENS_MOUTH: 1 } : {}, SIZE ? { LENS_D: 0, LENS_C: 0 } : {}, DISP ? { D1_W: DISP[0], D2_W: DISP[0], D1_L: DISP[1], D2_L: DISP[1] } : {},
-  process.env.GL ? { G1_L: +process.env.GL, G2_L: +process.env.GL } : {}, process.env.GW ? { G1_W: +process.env.GW, G2_W: +process.env.GW, G1_U: 0, G2_U: 0 } : {});
+  process.env.GL ? { G1_L: +process.env.GL, G2_L: +process.env.GL } : {}, process.env.GW ? { G1_W: +process.env.GW, G2_W: +process.env.GW, G1_U: 0, G2_U: 0 } : {},
+  process.env.DY ? { D1_Y: base.D1_Y || 0, D2_Y: base.D2_Y || 0, LENS_OFF: base.LENS_OFF ?? 1.5 } : {});
 console.log('старт:', JSON.stringify(score(start)), 'влезает:', (FREE ? freeFits : fits)(start));
 let best = { P: start, s: score(start) };
 const N = +(process.argv[2] || 3000);
